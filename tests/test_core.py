@@ -2,11 +2,18 @@ import os
 from pathlib import Path
 os.environ['PIEF_POLICY_FILE']=str(Path(__file__).resolve().parent/'fake-policy.json')
 import tempfile
+from contextlib import ExitStack
 import unittest
 from datetime import date
 from pathlib import Path
 from piefsalary.overtime import Record, calculate_day, minute, duration_text
 from piefsalary.storage import Store
+
+
+def managed_store(path,stack):
+    store=Store(path)
+    stack.callback(store.db.close)
+    return store
 
 
 def rec(no, start, end, *, kind='휴일근무', name='테스트', raw=60, day=date(2026,10,17), cin=None, cout=None):
@@ -45,8 +52,8 @@ class OvertimeTests(unittest.TestCase):
 class ImportTests(unittest.TestCase):
     def test_synthetic_workbooks(self):
         from openpyxl import Workbook
-        with tempfile.TemporaryDirectory() as tmp:
-            store=Store(tmp)
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            store=managed_store(tmp,stack)
             folder=Path(tmp)
             wb=Workbook();ws=wb.active;ws.title='급여 상세내역(최종)';ws['A3']='정규직';ws['C3']='가상직원'
             payroll=folder/'payroll.xlsx';wb.save(payroll)
@@ -66,20 +73,20 @@ class ImportTests(unittest.TestCase):
             self.assertIsNone(store.rows('employment')[0][1][3])
             store.set_pref('tax:test',80)
             store.db.close()
-            store=Store(tmp)
+            store=managed_store(tmp,stack)
             self.assertEqual(store.get_pref('tax:test'),80)
             self.assertEqual(store.template_path().read_bytes(),payroll.read_bytes())
 
     def test_periods_preserve_history_and_carry_payroll_only(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            s=Store(tmp);s.set_period('2040-10',carry_payroll=False)
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=managed_store(tmp,stack);s.set_period('2040-10',carry_payroll=False)
             s.replace('payroll','master.xlsx',[(3,['정규직','팀','직원'])])
             s.replace('overtime','oct.xlsx',[(2,[1,'직원'])]);s.set_pref('day:2026-10-01:직원',{'holiday':True})
             s.set_pref('tax:직원',80);s.set_period('2040-11')
             self.assertEqual(len(s.rows('payroll')),1);self.assertEqual(s.rows('overtime'),[])
             self.assertIsNone(s.get_pref('day:2026-10-01:직원'))
             s.replace('overtime','nov.xlsx',[(2,[2,'직원'])]);s.db.close()
-            s=Store(tmp);self.assertEqual(s.period,'2040-11')
+            s=managed_store(tmp,stack);self.assertEqual(s.period,'2040-11')
             s.set_period('2040-10');self.assertEqual(s.rows('overtime')[0][1][0],1)
             self.assertEqual(s.get_pref('day:2026-10-01:직원'),{'holiday':True})
             self.assertEqual(s.get_pref('tax:직원'),80)
@@ -129,7 +136,7 @@ class PayslipPdfTests(unittest.TestCase):
         from piefsalary.payslip import Payslip
         from piefsalary.payslip_pdf import create_payslip_pdf
         slip=Payslip('테스트 직원',date(2026,11,20),'2026년 11월',{'기본급':3000000,'시간외근무수당':200000},{'건강보험':100000,'소득세':50000})
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             path=Path(tmp)/'명세서.pdf'
             create_payslip_pdf(slip,path,'900101',department='기획팀',weekday='2일 / 3시간',accepted='3시간',overtime_calculation='통상임금 기준 시간외수당')
             self.assertLess(path.stat().st_size,2_000_000)
@@ -148,7 +155,7 @@ class PayslipPdfTests(unittest.TestCase):
         from piefsalary.payslip import Payslip
         from piefsalary.payslip_pdf import create_payslip_pdf
         slip=Payslip('직원',date(2026,11,20),'2026년 11월',{'시간외근무수당':1000},{})
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             p=Path(tmp)/'x.pdf'
             with self.assertRaises(ValueError):create_payslip_pdf(slip,p,'123')
             with self.assertRaises(ValueError):create_payslip_pdf(slip,p,'900101')
@@ -170,8 +177,8 @@ class ContactsTests(unittest.TestCase):
     def test_import_merge_and_duplicate_atomicity(self):
         from openpyxl import Workbook
         from piefsalary.contacts import ContactBook
-        with tempfile.TemporaryDirectory() as tmp:
-            store=Store(tmp);store.replace('payroll','base',[(1,['정규직','팀','직원A']),(2,['정규직','팀','직원B'])])
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            store=managed_store(tmp,stack);store.replace('payroll','base',[(1,['정규직','팀','직원A']),(2,['정규직','팀','직원B'])])
             book=ContactBook(store,self.FakeProtector());book.save('직원A',birth='010203')
             wb=Workbook();ws=wb.active;ws.append(['성명','이메일']);ws.append(['직원A','worker@example.org']);p=Path(tmp)/'contacts.xlsx';wb.save(p)
             self.assertEqual(book.import_excel(p),1)
@@ -198,8 +205,8 @@ class TaxTests(unittest.TestCase):
         with self.assertRaises(ValueError):withholding(4_000_000,date(2027,1,20))
 
 class MonthCalculationTests(unittest.TestCase):
-    def _store(self,tmp):
-        s=Store(tmp);s.set_period('2026-11',carry_payroll=False)
+    def _store(self,tmp,stack):
+        s=managed_store(tmp,stack);s.set_period('2026-11',carry_payroll=False)
         row=[None]*32
         row[0:3]=['정규직','가상팀','가상직원']
         for index,value in {9:3000000,11:160000,12:175000,13:0,14:0,16:0,17:0,18:0,24:100000,25:10000,26:130000,27:30000}.items():row[index]=value
@@ -209,8 +216,8 @@ class MonthCalculationTests(unittest.TestCase):
         return s
     def test_calculate_and_retain_existing_insurance(self):
         from piefsalary.calculation import calculate_month
-        with tempfile.TemporaryDirectory() as tmp:
-            s=self._store(tmp);result=calculate_month(s,date(2026,11,20));self.assertTrue(result['ready'],result)
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=self._store(tmp,stack);result=calculate_month(s,date(2026,11,20));self.assertTrue(result['ready'],result)
             r=result['employees'][0]
             self.assertEqual(r['buckets'],{150:120})
             self.assertEqual(r['deductions']['국민연금'],130000)
@@ -218,8 +225,8 @@ class MonthCalculationTests(unittest.TestCase):
             self.assertEqual(r['gross'],result['gross'])
     def test_blocks_unreviewed_warning_and_special_meal(self):
         from piefsalary.calculation import calculate_month
-        with tempfile.TemporaryDirectory() as tmp:
-            s=self._store(tmp);row=s.rows('overtime')[0][1];row[8]=None
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=self._store(tmp,stack);row=s.rows('overtime')[0][1];row[8]=None
             s.replace('overtime','synthetic.xlsx',[(2,row)])
             result=calculate_month(s,date(2026,11,20));self.assertFalse(result['ready'])
             self.assertTrue(any('검토' in e for e in result['employees'][0]['issues']))
@@ -249,8 +256,8 @@ class WorkbookExportTests(unittest.TestCase):
         from openpyxl.styles import PatternFill
         from piefsalary.calculation import calculate_month
         from piefsalary.excel_export import export_payroll
-        with tempfile.TemporaryDirectory() as tmp:
-            temp=Path(tmp);s=MonthCalculationTests()._store(tmp)
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            temp=Path(tmp);s=MonthCalculationTests()._store(tmp,stack)
             payroll=s.rows('payroll')[0][1];s.replace('payroll','synthetic.xlsx',[(5,payroll)])
             wb=Workbook();cover=wb.active;cover.title='급여 지급현황';cover['A1']='old';cover['D5']=0
             main=wb.create_sheet('급여 상세내역(최종)');main['A5']='정규직';main['C5']='가상직원';main['J5']=3000000
@@ -265,7 +272,7 @@ class WorkbookExportTests(unittest.TestCase):
             accounts={'가상직원':[{'bank':'은행A','number':'123-456','amount':None},{'bank':'은행B','number':'987-654','amount':200000}]}
             out=temp/'output.xlsx';export_payroll(template,out,result,accounts)
             self.assertEqual(sha256(template.read_bytes()).hexdigest(),before)
-            saved=load_workbook(out,data_only=True)
+            saved=load_workbook(out,data_only=True);stack.callback(saved.close)
             self.assertEqual(len(saved.sheetnames),10)
             self.assertEqual(saved['급여 상세내역(최종)']['W5'].value,result['gross'])
             self.assertEqual(saved['급여 상세내역(최종)']['J5'].fill.fgColor.rgb,'0033AA55')
@@ -280,13 +287,13 @@ class WorkbookExportTests(unittest.TestCase):
             self.assertEqual(saved['붙임5. 채주별급여지급내역']['D4'].value+saved['붙임5. 채주별급여지급내역']['D5'].value,result['net'])
             self.assertEqual(saved['붙임5. 채주별급여지급내역']['D6'].value,result['net'])
             self.assertEqual(saved['붙임5. 채주별급여지급내역']['F4'].value,'123-456')
-            formula=load_workbook(out,data_only=False)
+            formula=load_workbook(out,data_only=False);stack.callback(formula.close)
             self.assertEqual(formula['급여 상세내역(최종)']['AF5'].value,'=W5-AE5')
             self.assertEqual(formula['급여 상세내역(최종)']['P5'].value,"='정액시간외 계산'!X4")
             self.assertIn("'급여 상세내역(최종)'!J46",formula['급여 지급현황']['D7'].value)
     def test_unreviewed_result_cannot_export(self):
         from piefsalary.excel_export import export_payroll
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             p=Path(tmp)/'out.xlsx'
             with self.assertRaises(ValueError):export_payroll('none.xlsx',p,{'ready':False},{})
             self.assertFalse(p.exists())
@@ -303,8 +310,8 @@ class DeliveryTests(unittest.TestCase):
             def login(self,user,password):self.user=user
             def send_message(self,message,from_addr,to_addrs):
                 self.sent.append((message,from_addr,to_addrs));return {}
-        with tempfile.TemporaryDirectory() as tmp:
-            store=MonthCalculationTests()._store(tmp)
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            store=MonthCalculationTests()._store(tmp,stack)
             result=calculate_month(store,date(2026,11,20));employee=result['employees'][0]
             settings=GmailSettings(store,ContactsTests.FakeProtector());settings.save('sender@example.org','abcdefghijklmnop')
             path=Path(tmp)/'stub.pdf';make_payslip(result,employee,date(2026,11,20),'900101',path)
@@ -324,8 +331,8 @@ class DeliveryTests(unittest.TestCase):
     def test_wrong_employee_or_password_never_sends(self):
         from piefsalary.calculation import calculate_month
         from piefsalary.delivery import GmailSettings,make_payslip,send_one
-        with tempfile.TemporaryDirectory() as tmp:
-            s=MonthCalculationTests()._store(tmp);result=calculate_month(s,date(2026,11,20));settings=GmailSettings(s,ContactsTests.FakeProtector());settings.save('sender@example.org','abcdefghijklmnop')
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=MonthCalculationTests()._store(tmp,stack);result=calculate_month(s,date(2026,11,20));settings=GmailSettings(s,ContactsTests.FakeProtector());settings.save('sender@example.org','abcdefghijklmnop')
             path=Path(tmp)/'stub.pdf';make_payslip(result,result['employees'][0],date(2026,11,20),'900101',path)
             with self.assertRaises(ValueError):send_one(settings,'2026-11','다른직원','worker@example.org','900101',path)
             with self.assertRaises(ValueError):send_one(settings,'2026-11','가상직원','worker@example.org','900102',path)
@@ -333,8 +340,8 @@ class DeliveryTests(unittest.TestCase):
 class BackupTests(unittest.TestCase):
     def test_encrypted_backup_restores_periods_and_rejects_wrong_password(self):
         from piefsalary.backup import create_backup,restore_backup
-        with tempfile.TemporaryDirectory() as tmp:
-            s=Store(Path(tmp)/'data');s.set_period('2042-01');s.replace('payroll','demo.xlsx',[(3,['정규직','가상팀','직원'])]);s.set_pref('tax:직원',80)
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=managed_store(Path(tmp)/'data',stack);s.set_period('2042-01');s.replace('payroll','demo.xlsx',[(3,['정규직','가상팀','직원'])]);s.set_pref('tax:직원',80)
             policy=s.path/'policy.json';policy.write_text('{"excluded_names":["가상대표"],"manager_name":"가상대표"}',encoding='utf-8')
             backup=create_backup(s,Path(tmp)/'backup.pief','long-test-password')
             self.assertNotIn('가상팀'.encode(),backup.read_bytes())
@@ -342,7 +349,7 @@ class BackupTests(unittest.TestCase):
             policy.write_text('changed',encoding='utf-8')
             with self.assertRaises(ValueError):restore_backup(s,backup,'wrong-password')
             self.assertEqual(s.rows('payroll')[0][1][1],'바뀐팀')
-            s=restore_backup(s,backup,'long-test-password',protector=ContactsTests.FakeProtector())
+            s=restore_backup(s,backup,'long-test-password',protector=ContactsTests.FakeProtector());stack.callback(s.db.close)
             self.assertEqual(s.rows('payroll')[0][1][1],'가상팀')
             self.assertEqual(s.get_pref('tax:직원'),80)
             self.assertIn('가상대표',policy.read_text(encoding='utf-8'))
@@ -371,8 +378,8 @@ class AccountImportTests(unittest.TestCase):
     def test_import_only_unambiguous_single_accounts(self):
         from openpyxl import Workbook
         from piefsalary.contacts import ContactBook
-        with tempfile.TemporaryDirectory() as tmp:
-            s=Store(tmp);s.replace('payroll','demo.xlsx',[(3,['정규직','팀','직원A']),(4,['정규직','팀','직원B']),(5,['정규직','팀','직원C'])])
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=managed_store(tmp,stack);s.replace('payroll','demo.xlsx',[(3,['정규직','팀','직원A']),(4,['정규직','팀','직원B']),(5,['정규직','팀','직원C'])])
             wb=Workbook();ws=wb.active;ws.title='붙임5. 채주별급여지급내역'
             for row,name,bank,num in [(4,'직원A','은행A','111-222'),(5,'직원B','은행B','333-444'),(6,'직원B','은행C','555-666'),(7,'직원C','은행A','777-888')]:
                 ws.cell(row,1,name);ws.cell(row,5,bank);ws.cell(row,6,num)
@@ -386,8 +393,8 @@ class AccountImportTests(unittest.TestCase):
 
 class ReimportSafetyTests(unittest.TestCase):
     def test_reimport_discards_old_review_and_only_relevant_insurance_edits(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            s=Store(tmp);s.set_period('2026-11',carry_payroll=False)
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=managed_store(tmp,stack);s.set_period('2026-11',carry_payroll=False)
             s.set_pref('day:2026-10-12:직원',{'reviewed':True})
             s.set_pref('record:2026-10-12:직원:1',{'kind':'연장근무'})
             self.assertTrue(s.has_relevant_adjustments('overtime'))
@@ -410,8 +417,8 @@ class OvernightTests(unittest.TestCase):
         self.assertTrue(any('자정' in message for message in result['warnings']))
     def test_overlapping_next_date_is_blocked(self):
         from piefsalary.calculation import calculate_month
-        with tempfile.TemporaryDirectory() as tmp:
-            s=MonthCalculationTests()._store(tmp)
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=MonthCalculationTests()._store(tmp,stack)
             rows=[(2,[1,'가상직원','팀','직급','2026-10-12','연장근무','22:00','02:00','09:00','02:00','','','4시간','3시간','','']),
                   (3,[2,'가상직원','팀','직급','2026-10-13','연장근무','01:00','03:00','01:00','03:00','','','2시간','1시간','',''])]
             s.replace('overtime','synthetic.xlsx',rows)

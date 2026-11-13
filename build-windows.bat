@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-py -3 -m venv .venv
+python -m venv .venv
 if errorlevel 1 goto failed
 call .venv\Scripts\activate.bat
 python -m pip install -r requirements-build.txt

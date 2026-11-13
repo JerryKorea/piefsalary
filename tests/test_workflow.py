@@ -3,6 +3,7 @@ from pathlib import Path
 os.environ['PIEF_POLICY_FILE']=str(Path(__file__).resolve().parent/'fake-policy.json')
 """가상 자료만 사용하는 월별 급여 전체 흐름 테스트."""
 import tempfile
+from contextlib import ExitStack
 import unittest
 from datetime import date
 from pathlib import Path
@@ -45,9 +46,9 @@ def make_template(path):
 class FullWorkflowTests(unittest.TestCase):
     def test_synthetic_month_import_through_encrypted_delivery_and_backup(self):
         MockSMTP.sent=[]
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             root=Path(tmp);master=root/'기본값.xlsx';make_template(master)
-            s=Store(root/'app');s.set_period('2026-11',carry_payroll=False)
+            s=Store(root/'app');stack.callback(s.db.close);s.set_period('2026-11',carry_payroll=False)
             self.assertEqual(s.import_file('payroll',master),1)
             wb=Workbook();ws=wb.active
             ws.append(['No','이름','부서','직급','근무일자','근무구분','신청시작시간','신청종료시간','출근시간','퇴근시간','신청시간','공제','근무시간','인정시간','신청제목','신청사유'])
@@ -64,7 +65,7 @@ class FullWorkflowTests(unittest.TestCase):
             accounts=[{'bank':'은행A','number':'111-222','amount':None},{'bank':'은행B','number':'333-444','amount':200000}]
             book.save_accounts('가상직원',accounts)
             xlsx=root/'완성.xlsx';export_payroll(master,xlsx,result,{'가상직원':accounts})
-            output=load_workbook(xlsx,data_only=True)
+            output=load_workbook(xlsx,data_only=True);stack.callback(output.close)
             self.assertEqual(output['급여 지급현황']['D33'].value,employee['net'])
             self.assertEqual(output['붙임5. 채주별급여지급내역']['D6'].value,employee['net'])
             pdf=root/'명세서.pdf';make_payslip(result,employee,date(2026,11,20),'900101',pdf)
@@ -73,5 +74,5 @@ class FullWorkflowTests(unittest.TestCase):
             self.assertEqual(MockSMTP.sent[0][2],['employee@example.org'])
             backup=create_backup(s,root/'backup.pief','backup-password-123')
             s.set_period('2026-12');self.assertEqual(len(s.rows('payroll')),1)
-            s=restore_backup(s,backup,'backup-password-123',protector=TestProtector())
+            s=restore_backup(s,backup,'backup-password-123',protector=TestProtector());stack.callback(s.db.close)
             self.assertEqual(s.period,'2026-11');self.assertEqual(s.rows('payroll')[0][1][2],'가상직원')
