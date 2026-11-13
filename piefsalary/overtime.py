@@ -79,7 +79,8 @@ class Record:
 
 
 def break_minutes(kind, gross):
-    return (gross // 240) * 30
+    base = min(60, gross) if kind != '휴일근무' else 0
+    return base + (gross // 240) * 30
 
 
 def calculate_day(records, *, holiday=None, breaks=None, include_zero=False, deduction_override=None, buckets_override=None):
@@ -131,7 +132,8 @@ def calculate_day(records, *, holiday=None, breaks=None, include_zero=False, ded
     if crosses_midnight:
         warnings.append('자정을 넘는 근무: 출퇴근 날짜와 가산율을 확인하세요.')
         if buckets_override is None:blocked.append('자정을 넘는 근무의 가산율별 인정시간을 직접 입력하세요.')
-    deduction = break_minutes('휴일근무' if is_holiday else '연장근무', gross)
+    kind = '휴일근무' if is_holiday else '연장근무'
+    deduction = break_minutes(kind, gross)
     if deduction_override is not None:
         if not isinstance(deduction_override,int) or isinstance(deduction_override,bool) or not 0<=deduction_override<=gross:
             blocked.append('직접 입력한 공제시간을 확인하세요.')
@@ -142,9 +144,11 @@ def calculate_day(records, *, holiday=None, breaks=None, include_zero=False, ded
     # meaning, so do not infer when the employee actually took a break.
     automatic_breaks = []
     contiguous = bool(intervals) and all(intervals[i][0] == intervals[i-1][1] for i in range(1, len(intervals)))
-    if contiguous and deduction == break_minutes('', gross):
+    if contiguous and deduction == break_minutes(kind, gross):
         start = intervals[0][0]
-        automatic_breaks = [(start + n*240 - 30, start + n*240) for n in range(1, gross//240 + 1)]
+        if not is_holiday and gross:
+            automatic_breaks.append((start, start + min(60, gross)))
+        automatic_breaks.extend((start + n*240 - 30, start + n*240) for n in range(1, gross//240 + 1))
     elif breaks is None and deduction and len(intervals)>1 and not contiguous:
         blocked.append('시간외근무 구간 사이에 빈 시간이 있습니다. 실제 휴게시간을 직접 확인하세요.')
     if breaks is None and automatic_breaks:

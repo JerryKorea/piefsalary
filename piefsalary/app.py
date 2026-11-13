@@ -664,7 +664,7 @@ class App(tk.Tk):
         ttk.Checkbutton(p,text='원본 인정 0분 기록도 계산에 포함',variable=include_zero).pack(anchor='w')
         ttk.Checkbutton(p,text='이 날짜의 경고와 기록을 확인했습니다',variable=reviewed).pack(anchor='w')
         ttk.Label(p,text='휴게시간 구간  (예: 12:00–13:00)',style='Heading.TLabel').pack(anchor='w',pady=(18,4))
-        ttk.Label(p,text='기본값은 시간외근무 시작부터 매 4시간의 마지막 30분입니다. 실제 휴게가 다르면 아래에 입력하세요.',style='Muted.TLabel',wraplength=700).pack(anchor='w')
+        ttk.Label(p,text='평일은 시작 후 첫 1시간을 공제합니다. 평일과 휴일 모두 시작부터 매 4시간의 마지막 30분을 추가 공제합니다. 실제 휴게가 다르면 아래에 입력하세요.',style='Muted.TLabel',wraplength=700).pack(anchor='w')
         if not cfg.get('breaks'):
             preview=calculate_day(records,holiday=override_from_config(cfg),include_zero=cfg.get('include_zero',False),deduction_override=cfg.get('deduction_override'),buckets_override=cfg.get('buckets_override'))
             def display_minute(value):
@@ -673,7 +673,7 @@ class App(tk.Tk):
             label=', '.join(f'{display_minute(a)}–{display_minute(b)}' for a,b in spans) if spans else '없음 또는 직접 확인 필요'
             ttk.Label(p,text='자동 휴게: '+label,style='Muted.TLabel',wraplength=700).pack(anchor='w')
         entries=[]
-        for i in range(3):
+        for i in range(8):
             row=ttk.Frame(p);row.pack(anchor='w',pady=3)
             a=tk.StringVar(value=(cfg.get('breaks',[])[i][0] if i<len(cfg.get('breaks',[])) else ''))
             b=tk.StringVar(value=(cfg.get('breaks',[])[i][1] if i<len(cfg.get('breaks',[])) else ''))
