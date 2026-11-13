@@ -1,0 +1,14 @@
+"""기관별 정책이 없으면 급여를 확정할 수 없어야 한다."""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+class PolicyTests(unittest.TestCase):
+    def test_missing_policy_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env=os.environ.copy();env['PIEF_POLICY_FILE']=str(Path(tmp)/'missing.json')
+            source='from piefsalary.policy import POLICY; assert not POLICY["configured"]; assert not POLICY["excluded_names"]'
+            subprocess.run([sys.executable,'-c',source],env=env,check=True,capture_output=True)

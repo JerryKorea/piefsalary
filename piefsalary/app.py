@@ -1,0 +1,742 @@
+"""설치형 급여 검토 도구의 첫 개발 버전."""
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox, simpledialog
+import shutil
+import tempfile
+import os
+from pathlib import Path
+from collections import Counter
+from datetime import date
+from .storage import Store
+from .overtime import calculate_day, minute, parse_times, EXCLUDED
+from .insurance import reconcile, extract
+from .contacts import ContactBook,validate_email,birth_six
+from .calculation import calculate_month, overtime_records, PAY_FIELDS, INS_FIELDS
+from .transfers import allocate
+from .excel_export import export_payroll
+from .delivery import GmailSettings,make_payslip,send_one
+from .backup import create_backup,restore_backup
+from .calendar_kr import override_from_config, holiday_name
+
+LABELS={'payroll':'급여 기본값','overtime':'시간외근무','health':'건강·장기요양보험','pension':'국민연금','employment':'고용보험'}
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title('급여 업무 도구 · 개발 중')
+        self.geometry('1180x760'); self.minsize(900, 620)
+        self.store=Store(); self.contacts=ContactBook(self.store);self.gmail=GmailSettings(self.store); self.groups={}; self.parse_errors=[];self.calculation=None;self.calculation_date=None
+        self.configure(bg='#f4f6f8')
+        self.create_style(); self.build();self.store.on_change=self.invalidate_calculation;self.refresh()
+
+    def create_style(self):
+        s=ttk.Style(self)
+        if 'clam' in s.theme_names(): s.theme_use('clam')
+        family='맑은 고딕' if os.name=='nt' else 'noto sans cjk jp'
+        s.configure('.', font=(family,10), background='#f4f6f8', foreground='#182b36')
+        s.configure('Title.TLabel',font=(family,20,'bold'))
+        s.configure('Heading.TLabel',font=(family,13,'bold'))
+        s.configure('Muted.TLabel',foreground='#536874')
+        s.configure('TNotebook',borderwidth=0)
+        s.configure('TNotebook.Tab',padding=(20,10))
+        s.configure('Treeview',rowheight=29,background='white',fieldbackground='white')
+        s.configure('Treeview.Heading',font=(family,9,'bold'))
+        s.configure('TButton',padding=(12,7))
+
+    def build(self):
+        wrap=ttk.Frame(self,padding=(24,20));wrap.pack(fill='both',expand=True)
+        ttk.Label(wrap,text='급여 업무 도구',style='Title.TLabel').pack(anchor='w')
+        ttk.Label(wrap,text='자료 등록과 시간외 검토 · 저장된 내용은 이 PC에서 다시 불러옵니다',style='Muted.TLabel').pack(anchor='w',pady=(2,16))
+        self.tabs=ttk.Notebook(wrap);self.tabs.pack(fill='both',expand=True)
+        self.home=ttk.Frame(self.tabs,padding=18);self.review=ttk.Frame(self.tabs,padding=18);self.insurance=ttk.Frame(self.tabs,padding=18);self.staff=ttk.Frame(self.tabs,padding=18);self.recipients=ttk.Frame(self.tabs,padding=18);self.summary=ttk.Frame(self.tabs,padding=18)
+        self.tabs.add(self.home,text='자료 등록');self.tabs.add(self.review,text='시간외 검토');self.tabs.add(self.insurance,text='보험 대조');self.tabs.add(self.staff,text='직원 설정');self.tabs.add(self.summary,text='급여 계산');self.tabs.add(self.recipients,text='명세서 수신자')
+        self.build_home();self.build_review();self.build_insurance();self.build_staff();self.build_summary();self.build_recipients()
+        self.status=tk.StringVar(value='가상 데이터로 기능 검증 중입니다. 실제 지급 전 원자료 대조가 필요합니다.')
+        self.tabs.pack_forget()
+        ttk.Label(wrap,textvariable=self.status,style='Muted.TLabel').pack(side='bottom',anchor='w',pady=(12,0))
+        self.tabs.pack(fill='both',expand=True)
+
+    def build_home(self):
+        canvas=tk.Canvas(self.home,highlightthickness=0,background='#f4f6f8')
+        bar=ttk.Scrollbar(self.home,orient='vertical',command=canvas.yview);canvas.configure(yscrollcommand=bar.set)
+        canvas.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
+        panel=ttk.Frame(canvas);window=canvas.create_window((0,0),window=panel,anchor='nw')
+        panel.bind('<Configure>',lambda e:canvas.configure(scrollregion=canvas.bbox('all')))
+        canvas.bind('<Configure>',lambda e:canvas.itemconfigure(window,width=e.width))
+        ttk.Label(panel,text='업무 자료',style='Heading.TLabel').pack(anchor='w')
+        ttk.Label(panel,text='자료는 선택한 급여월에 저장됩니다. 같은 달에 같은 종류를 다시 불러오면 해당 자료가 교체됩니다.',style='Muted.TLabel').pack(anchor='w',pady=(4,14))
+        self.period_label=ttk.Label(panel,text='',style='Heading.TLabel');self.period_label.pack(anchor='w',pady=(0,8))
+        self.source_labels={}
+        for kind,label in LABELS.items():
+            line=ttk.Frame(panel);line.pack(fill='x',pady=4)
+            ttk.Label(line,text=label,width=20).pack(side='left')
+            self.source_labels[kind]=ttk.Label(line,text='등록되지 않음',style='Muted.TLabel');self.source_labels[kind].pack(side='left',fill='x',expand=True)
+            ttk.Button(line,text='파일 선택',command=lambda k=kind:self.import_file(k)).pack(side='right')
+        ttk.Separator(panel).pack(fill='x',pady=20)
+        ttk.Label(panel,text='사용 순서',style='Heading.TLabel').pack(anchor='w')
+        ttk.Label(panel,text='급여월 선택 → 자료 등록 → 시간외 검토 → 보험 대조 → 급여 계산 → 명세서 준비',justify='left').pack(anchor='w',pady=(8,0))
+        ttk.Label(panel,text=f'자료 저장 위치: {self.store.path}',style='Muted.TLabel').pack(anchor='w',pady=(20,0))
+        backup=ttk.Frame(panel);backup.pack(fill='x',pady=(12,0))
+        ttk.Button(backup,text='암호화 백업 만들기',command=self.backup_data).pack(side='left')
+        ttk.Button(backup,text='백업에서 복원',command=self.restore_data).pack(side='left',padx=8)
+
+    def backup_data(self):
+        path=filedialog.asksaveasfilename(title='암호화 백업 저장',defaultextension='.pief',initialfile=f'급여자료_{date.today().isoformat()}.pief',filetypes=[('급여자료 백업','*.pief')])
+        if not path:return
+        password=simpledialog.askstring('백업 비밀번호','백업 비밀번호를 입력하세요 (10자 이상).',show='*',parent=self)
+        if password is None:return
+        again=simpledialog.askstring('백업 비밀번호 확인','같은 비밀번호를 다시 입력하세요.',show='*',parent=self)
+        if again is None:return
+        if password!=again:messagebox.showerror('백업 확인','두 비밀번호가 다릅니다.');return
+        try:create_backup(self.store,path,password);messagebox.showinfo('백업 완료','암호화 백업을 저장했습니다. 비밀번호를 안전한 곳에 보관하세요.')
+        except Exception as e:messagebox.showerror('백업 실패',str(e))
+
+    def restore_data(self):
+        path=filedialog.askopenfilename(title='백업 파일 선택',filetypes=[('급여자료 백업','*.pief')])
+        if not path:return
+        password=simpledialog.askstring('백업 비밀번호','백업 비밀번호를 입력하세요.',show='*',parent=self)
+        if password is None:return
+        if not messagebox.askyesno('백업 복원','현재 저장된 월별 자료와 설정을 선택한 백업으로 교체합니다. 복원하시겠습니까?'):
+            return
+        folder=self.store.path
+        try:
+            self.store=restore_backup(self.store,path,password)
+            self.contacts=ContactBook(self.store);self.gmail=GmailSettings(self.store)
+            self.store.on_change=self.invalidate_calculation
+            messagebox.showinfo('복원 완료','백업 자료를 복원했습니다. 기관별 설정을 적용하려면 프로그램을 다시 실행하세요.')
+            self.store.db.close();self.destroy()
+        except Exception as e:
+            try:self.store.db.execute('SELECT 1')
+            except Exception:
+                self.store=Store(folder);self.contacts=ContactBook(self.store);self.gmail=GmailSettings(self.store);self.store.on_change=self.invalidate_calculation
+            messagebox.showerror('복원 실패',str(e))
+
+    def import_file(self,kind):
+        path=filedialog.askopenfilename(title=f'{LABELS[kind]} 선택',filetypes=[('Excel 통합 문서','*.xlsx')])
+        if not path:return
+        if self.store.rows(kind) or self.store.has_relevant_adjustments(kind):
+            reset={'payroll':'이 달의 급여·정액시간외 수동 수정값이 초기화됩니다.',
+                   'overtime':'이 달의 시간외 검토·수동 수정값이 초기화됩니다.',
+                   'health':'이 달의 건강·장기요양보험 수동 수정값이 초기화됩니다.',
+                   'pension':'이 달의 국민연금 수동 수정값이 초기화됩니다.',
+                   'employment':'이 달의 고용보험 수동 수정값이 초기화됩니다.'}[kind]
+            if not messagebox.askyesno('자료 교체',f'현재 저장된 {LABELS[kind]} 자료를 교체합니다.\n{reset}\n계속하시겠습니까?'):return
+        try:
+            count=self.store.import_file(kind,path)
+            self.status.set(f'{LABELS[kind]} {count}건을 저장했습니다.')
+            self.refresh()
+        except Exception as e:messagebox.showerror('파일을 읽을 수 없습니다',str(e))
+
+    def build_review(self):
+        top=ttk.Frame(self.review);top.pack(fill='x')
+        ttk.Label(top,text='직원별 근무일 검토',style='Heading.TLabel').pack(side='left')
+        ttk.Button(top,text='선택한 날짜 검토',command=self.edit_day).pack(side='right')
+        ttk.Label(self.review,text='행을 선택해 휴일 여부와 휴게시간을 확인하세요. 오류가 있는 행은 계산을 확정하지 않습니다.',style='Muted.TLabel').pack(anchor='w',pady=(5,12))
+        box=ttk.Frame(self.review);box.pack(fill='both',expand=True)
+        self.tree=ttk.Treeview(box,columns=('day','name','gross','break','time','state'),show='headings',selectmode='browse')
+        for c,t,w in [('day','근무일',100),('name','직원',100),('gross','겹친 시간',80),('break','공제',65),('time','가산율별 인정시간',190),('state','검토 상태',260)]:
+            self.tree.heading(c,text=t);self.tree.column(c,width=w,stretch=c=='state',anchor='w')
+        bar=ttk.Scrollbar(box,orient='vertical',command=self.tree.yview);self.tree.configure(yscrollcommand=bar.set)
+        self.tree.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
+        self.tree.bind('<Double-1>',lambda e:self.edit_day())
+
+    def build_staff(self):
+        ttk.Label(self.staff,text='직원별 기본 설정',style='Heading.TLabel').pack(anchor='w')
+        ttk.Label(self.staff,text='세액 비율은 직원별로 유지됩니다. 정액시간외는 급여월마다 600분으로 시작합니다.',style='Muted.TLabel').pack(anchor='w',pady=(5,12))
+        monthrow=ttk.Frame(self.staff);monthrow.pack(anchor='w',pady=(0,10))
+        ttk.Label(monthrow,text='급여월 (YYYY-MM)').pack(side='left',padx=(0,8))
+        self.pay_month=tk.StringVar(value=self.store.get_pref('pay_month',date.today().strftime('%Y-%m')))
+        ttk.Entry(monthrow,textvariable=self.pay_month,width=12).pack(side='left')
+        ttk.Button(monthrow,text='급여월 적용',command=self.set_month).pack(side='left',padx=(8,0))
+        box=ttk.Frame(self.staff)
+        self.staff_tree=ttk.Treeview(box,columns=('name','unit','fixed','ratio'),show='headings')
+        for c,t in [('name','성명'),('unit','부서'),('fixed','정액시간외'),('ratio','소득세 적용 비율')]:
+            self.staff_tree.heading(c,text=t);self.staff_tree.column(c,width=180,anchor='w')
+        scroll=ttk.Scrollbar(box,orient='vertical',command=self.staff_tree.yview);self.staff_tree.configure(yscrollcommand=scroll.set)
+        self.staff_tree.pack(side='left',fill='both',expand=True);scroll.pack(side='right',fill='y')
+        actions=ttk.Frame(self.staff);actions.pack(side='bottom',fill='x',pady=(10,0))
+        ttk.Button(actions,text='정액시간외 조정',command=self.edit_fixed).pack(side='left')
+        ttk.Button(actions,text='소득세 비율 변경',command=self.edit_ratio).pack(side='left',padx=8)
+        box.pack(fill='both',expand=True)
+
+    def set_month(self):
+        try:
+            month=self.pay_month.get().strip()
+            if len(month)!=7 or date.fromisoformat(month+'-01').strftime('%Y-%m') != month:
+                raise ValueError
+            self.store.set_period(month);self.refresh()
+            self.status.set(f'{month} 급여월을 불러왔습니다.')
+        except ValueError:messagebox.showerror('급여월 확인','급여월을 YYYY-MM 형식으로 입력하세요.')
+
+    def edit_fixed(self):
+        choice=self.staff_tree.selection()
+        if not choice:return
+        name=self.staff_tree.item(choice[0],'values')[0]
+        if name in EXCLUDED:
+            messagebox.showinfo('시간외수당 제외','이 직원은 시간외수당 제외 대상입니다.');return
+        month=self.store.get_pref('pay_month',date.today().strftime('%Y-%m'))
+        win=tk.Toplevel(self);win.title('정액시간외 조정');win.transient(self);win.grab_set()
+        p=ttk.Frame(win,padding=20);p.pack()
+        ttk.Label(p,text=f'{month} · {name} 정액시간외 분수').pack(anchor='w')
+        val=tk.StringVar(value=str(self.store.get_pref('fixed:'+month+':'+name,600)))
+        ttk.Entry(p,textvariable=val).pack(anchor='w',pady=10)
+        def save():
+            try:
+                n=int(val.get())
+                if n<0 or n>10000:raise ValueError
+                self.store.set_pref('fixed:'+month+':'+name,n);win.destroy();self.refresh_staff()
+            except ValueError:messagebox.showerror('입력 확인','0 이상의 정수 분을 입력하세요.',parent=win)
+        ttk.Button(p,text='저장',command=save).pack(anchor='e')
+
+    def build_insurance(self):
+        ttk.Label(self.insurance,text='보험 고지액 대조',style='Heading.TLabel').pack(anchor='w')
+        ttk.Label(self.insurance,text='고지 파일에 없는 직원은 기존 급여대장 금액을 표시합니다. 이름 중복과 금액 오류는 검토가 필요합니다.',style='Muted.TLabel').pack(anchor='w',pady=(5,12))
+        box=ttk.Frame(self.insurance);box.pack(fill='both',expand=True)
+        self.ins_tree=ttk.Treeview(box,columns=('name','health','care','pension','employment','state'),show='headings')
+        for c,t,w in [('name','성명',90),('health','건강보험',95),('care','장기요양',95),('pension','국민연금',95),('employment','고용보험',95),('state','고지 대조 상태',280)]:
+            self.ins_tree.heading(c,text=t);self.ins_tree.column(c,width=w,stretch=c=='state')
+        bar=ttk.Scrollbar(box,orient='vertical',command=self.ins_tree.yview);self.ins_tree.configure(yscrollcommand=bar.set)
+        self.ins_tree.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
+
+    def build_recipients(self):
+        ttk.Label(self.recipients,text='급여명세서 수신자',style='Heading.TLabel').pack(anchor='w')
+        ttk.Label(self.recipients,text='엑셀 첫 행에 성명과 이메일 또는 생년월일 열을 입력하세요. 생년월일은 화면에 표시하지 않습니다.',style='Muted.TLabel').pack(anchor='w',pady=(5,12))
+        box=ttk.Frame(self.recipients)
+        self.contact_tree=ttk.Treeview(box,columns=('name','email','birth'),show='headings')
+        for c,t,w in [('name','성명',150),('email','이메일 주소',360),('birth','생년월일',180)]:
+            self.contact_tree.heading(c,text=t);self.contact_tree.column(c,width=w,stretch=c=='email')
+        bar=ttk.Scrollbar(box,orient='vertical',command=self.contact_tree.yview);self.contact_tree.configure(yscrollcommand=bar.set)
+        self.contact_tree.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
+        buttons=ttk.Frame(self.recipients)
+        ttk.Button(buttons,text='수신자 엑셀 가져오기',command=self.import_contacts).pack(side='left')
+        ttk.Button(buttons,text='선택 직원 정보 수정',command=self.edit_contact).pack(side='left',padx=8)
+        ttk.Button(buttons,text='선택 직원 지급 계좌',command=self.edit_accounts).pack(side='left')
+        ttk.Button(buttons,text='기존 대장 계좌 가져오기',command=self.preview_accounts).pack(side='left',padx=8)
+        delivery=ttk.Frame(self.recipients)
+        ttk.Button(delivery,text='Gmail 설정',command=self.edit_gmail).pack(side='left')
+        ttk.Button(delivery,text='발송 이력',command=self.delivery_history).pack(side='left',padx=8)
+        ttk.Button(delivery,text='발송 준비',command=self.prepare_delivery).pack(side='right')
+        ttk.Button(delivery,text='선택 직원 PDF 저장',command=self.export_individual_pdf).pack(side='right',padx=8)
+        ttk.Label(self.recipients,text='발송 준비 후 수신자와 명세서를 검토하고 직접 발송합니다.',style='Muted.TLabel').pack(side='bottom',anchor='w',pady=(8,0))
+        delivery.pack(side='bottom',fill='x',pady=(8,0));buttons.pack(side='bottom',fill='x',pady=(10,0))
+        box.pack(fill='both',expand=True)
+
+    def _ready_result(self):
+        try:paydate=date.fromisoformat(self.pay_date.get().strip())
+        except ValueError:raise ValueError('급여 계산 탭에 올바른 지급일을 먼저 입력하세요.') from None
+        if self.calculation is None or self.calculation_date!=paydate:
+            raise ValueError('급여 자료가 변경되었습니다. 급여 계산 탭에서 다시 계산하고 확인하세요.')
+        result=calculate_month(self.store,paydate)
+        if result!=self.calculation:
+            self.invalidate_calculation()
+            raise ValueError('급여 자료가 변경되었습니다. 급여 계산 탭에서 다시 계산하고 확인하세요.')
+        if not result['ready']:raise ValueError('급여 검토가 완료되지 않았습니다. 급여 계산 탭의 검토 사항을 확인하세요.')
+        return result,paydate
+
+    def invalidate_calculation(self,*_):
+        self.calculation=None;self.calculation_date=None
+        if hasattr(self,'pay_tree'):self.pay_tree.delete(*self.pay_tree.get_children())
+        if hasattr(self,'summary_status'):self.summary_status.set('자료가 변경되었습니다. 다시 계산하고 결과를 확인하세요.')
+
+    def edit_gmail(self):
+        try:current=self.gmail.read()
+        except Exception:current={}
+        win=tk.Toplevel(self);win.title('Gmail 발송 계정');win.transient(self);win.grab_set()
+        p=ttk.Frame(win,padding=20);p.pack()
+        ttk.Label(p,text='Gmail 발송 계정',style='Heading.TLabel').grid(row=0,column=0,columnspan=2,sticky='w',pady=(0,12))
+        sender=tk.StringVar(value=current.get('sender',''));password=tk.StringVar()
+        ttk.Label(p,text='이메일 주소').grid(row=1,column=0,sticky='w',padx=(0,12),pady=6)
+        ttk.Entry(p,textvariable=sender,width=36).grid(row=1,column=1,sticky='w')
+        ttk.Label(p,text='앱 비밀번호').grid(row=2,column=0,sticky='w',pady=6)
+        ttk.Entry(p,textvariable=password,show='*',width=36).grid(row=2,column=1,sticky='w')
+        ttk.Label(p,text='앱 비밀번호는 이 Windows 사용자 계정에 암호화하여 저장합니다.',style='Muted.TLabel').grid(row=3,column=0,columnspan=2,sticky='w')
+        def save():
+            try:
+                self.gmail.save(sender.get(),password.get() or current.get('password',''))
+                win.destroy();self.status.set('Gmail 발송 계정을 저장했습니다.')
+            except Exception as e:messagebox.showerror('Gmail 설정 확인',str(e),parent=win)
+        ttk.Button(p,text='저장',command=save).grid(row=4,column=1,sticky='e',pady=(14,0))
+
+    def delivery_history(self):
+        try:rows=self.gmail.history_list(self.store.period)
+        except Exception as e:messagebox.showerror('발송 이력',str(e));return
+        win=tk.Toplevel(self);win.title('명세서 발송 이력');win.geometry('700x420');win.transient(self);win.grab_set()
+        p=ttk.Frame(win,padding=18);p.pack(fill='both',expand=True)
+        ttk.Label(p,text=f'{self.store.period} 발송 이력',style='Heading.TLabel').pack(anchor='w')
+        ttk.Label(p,text='재발송이 필요하면 기존 발송 내용을 먼저 확인한 뒤 재발송을 허용하세요.',style='Muted.TLabel').pack(anchor='w',pady=(5,12))
+        tree=ttk.Treeview(p,columns=('name','recipient','event','date'),show='headings')
+        for col,title in [('name','성명'),('recipient','수신 주소'),('event','상태'),('date','시각')]:tree.heading(col,text=title)
+        for name,address,event,sent in rows:tree.insert('','end',values=(name,address,'발송' if event=='sent' else '재발송 허용',sent))
+        tree.pack(fill='both',expand=True)
+        def allow():
+            selected=tree.selection()
+            if not selected:return
+            name=tree.item(selected[0],'values')[0]
+            if not messagebox.askyesno('재발송 허용',f'{name} 직원에게 명세서를 다시 발송할 수 있게 합니다. 기존 메일을 확인하셨습니까?',parent=win):return
+            try:self.gmail.allow_resend(self.store.period,name);win.destroy();self.delivery_history()
+            except Exception as e:messagebox.showerror('재발송 설정 실패',str(e),parent=win)
+        tree.pack_forget()
+        ttk.Button(p,text='선택 직원 재발송 허용',command=allow).pack(side='bottom',anchor='e',pady=(12,0))
+        tree.pack(fill='both',expand=True)
+
+    def export_individual_pdf(self):
+        selected=self.contact_tree.selection()
+        if not selected:return
+        name=self.contact_tree.item(selected[0],'values')[0]
+        try:
+            result,paydate=self._ready_result();employee=next(e for e in result['employees'] if e['name']==name)
+            birth=self.contacts.read(name).get('birth')
+            if not birth:raise ValueError('생년월일이 등록되지 않았습니다.')
+            path=filedialog.asksaveasfilename(title='개인 명세서 저장',defaultextension='.pdf',initialfile=f'{result["period"]}_급여명세서.pdf',filetypes=[('PDF 문서','*.pdf')])
+            if path:make_payslip(result,employee,paydate,birth,path);self.status.set('암호화된 개인 명세서를 저장했습니다.')
+        except (ValueError,StopIteration) as e:messagebox.showerror('명세서 생성 확인',str(e) or '직원을 찾을 수 없습니다.')
+        except Exception as e:messagebox.showerror('명세서 생성 실패',str(e))
+
+    def prepare_delivery(self):
+        try:
+            result,paydate=self._ready_result();self.gmail.read()
+            pending=[];problems=[];all_addresses=[]
+            for employee in result['employees']:
+                name=employee['name']
+                contact=self.contacts.read(name)
+                if contact.get('email'):
+                    try:all_addresses.append(validate_email(contact['email']).casefold())
+                    except ValueError:pass
+                if self.gmail.already_sent(result['period'],name):continue
+                try:
+                    email=validate_email(contact.get('email'));birth=birth_six(contact.get('birth'))
+                    pending.append((employee,email,birth))
+                except ValueError as e:problems.append(f'{name}: {e}')
+            if problems:raise ValueError('수신자 정보를 확인하세요.\n'+'\n'.join(problems[:12]))
+            if not pending:raise ValueError('발송할 미발송 명세서가 없습니다.')
+            addresses=Counter(all_addresses)
+            if any(n>1 for n in addresses.values()):raise ValueError('같은 이메일 주소가 여러 직원에게 등록되어 있습니다. 수신자를 확인하세요.')
+            temp=tempfile.TemporaryDirectory(prefix='pief-payslips-')
+            self.generate_delivery_pdfs(result,paydate,pending,temp)
+        except Exception as e:messagebox.showerror('발송 준비 확인',str(e))
+
+    def generate_delivery_pdfs(self,result,paydate,pending,temp):
+        win=tk.Toplevel(self);win.title('명세서 준비');win.transient(self);win.grab_set()
+        p=ttk.Frame(win,padding=24);p.pack()
+        info=tk.StringVar(value='암호화 명세서를 준비하고 있습니다.')
+        ttk.Label(p,textvariable=info).pack(anchor='w')
+        state={'cancelled':False};items=[]
+        def cancel():state['cancelled']=True
+        ttk.Button(p,text='준비 취소',command=cancel).pack(anchor='e',pady=(16,0))
+        win.protocol('WM_DELETE_WINDOW',cancel)
+        def step(i):
+            if state['cancelled']:
+                temp.cleanup();win.destroy();return
+            if i==len(pending):
+                win.destroy();self.delivery_preview(result,items,temp);return
+            try:
+                employee,email,birth=pending[i];path=Path(temp.name)/f'{i:04d}.pdf'
+                info.set(f'명세서 준비 중  {i+1} / {len(pending)}');win.update_idletasks()
+                make_payslip(result,employee,paydate,birth,path);items.append((employee,email,birth,path))
+                win.after(1,lambda:step(i+1))
+            except Exception as e:
+                temp.cleanup();win.destroy();messagebox.showerror('명세서 준비 실패',str(e))
+        win.after(1,lambda:step(0))
+
+    def delivery_preview(self,result,items,temp):
+        win=tk.Toplevel(self);win.title('급여명세서 발송 준비');win.geometry('720x500');win.transient(self);win.grab_set()
+        p=ttk.Frame(win,padding=18);p.pack(fill='both',expand=True)
+        ttk.Label(p,text=f'{result["period"]} 명세서 발송 대상 {len(items)}명',style='Heading.TLabel').pack(anchor='w')
+        ttk.Label(p,text='직원과 수신 주소를 확인하세요. 이미 발송된 직원은 제외했습니다.',style='Muted.TLabel').pack(anchor='w',pady=(5,12))
+        tree=ttk.Treeview(p,columns=('name','email','net'),show='headings',selectmode='browse')
+        for col,title in [('name','성명'),('email','수신 이메일'),('net','차인지급액')]:tree.heading(col,text=title)
+        for i,(e,email,birth,path) in enumerate(items):tree.insert('','end',iid=str(i),values=(e['name'],email,f"{e['net']:,}원"))
+        tree.pack(fill='both',expand=True)
+        def close():temp.cleanup();win.destroy()
+        def preview():
+            selected=tree.selection()
+            if not selected:return
+            i=int(selected[0]);path=filedialog.asksaveasfilename(parent=win,title='명세서 저장',defaultextension='.pdf',initialfile=f'{result["period"]}_급여명세서.pdf',filetypes=[('PDF 문서','*.pdf')])
+            if path:shutil.copyfile(items[i][3],path)
+        state={'sending':False,'cancelled':False,'done':0}
+        def send():
+            if state['sending']:return
+            state['sending']=True;send_button.configure(state='disabled');preview_button.configure(state='disabled')
+            def step(i):
+                if state['cancelled']:
+                    messagebox.showinfo('발송 중단',f'{state["done"]}명 발송 후 중단했습니다.',parent=win);close();return
+                if i==len(items):
+                    messagebox.showinfo('발송 완료',f'{state["done"]}명의 명세서를 메일 서버에 전달했습니다.',parent=win);close();return
+                try:
+                    employee,email,birth,path=items[i]
+                    win.title(f'급여명세서 발송 중 {i+1} / {len(items)}');win.update_idletasks()
+                    send_one(self.gmail,result['period'],employee['name'],email,birth,path);state['done']+=1
+                    win.after(1,lambda:step(i+1))
+                except Exception as e:
+                    messagebox.showerror('발송 중단',f'{state["done"]}명 발송 후 중단했습니다. 자동 재시도하지 않습니다.\n메일 서버의 실제 발송 내역을 확인하세요.\n{e}',parent=win);close()
+            win.after(1,lambda:step(0))
+        def cancel():
+            if state['sending']:state['cancelled']=True
+            else:close()
+        buttons=ttk.Frame(p);buttons.pack(fill='x',pady=(12,0))
+        preview_button=ttk.Button(buttons,text='선택 명세서 저장',command=preview);preview_button.pack(side='left')
+        ttk.Button(buttons,text='취소',command=cancel).pack(side='right')
+        send_button=ttk.Button(buttons,text='표시된 수신자에게 발송',command=send);send_button.pack(side='right',padx=8)
+        win.protocol('WM_DELETE_WINDOW',cancel)
+
+    def build_summary(self):
+        top=ttk.Frame(self.summary);top.pack(fill='x')
+        ttk.Label(top,text='직원별 급여 계산',style='Heading.TLabel').pack(side='left')
+        ttk.Label(top,text='지급일  YYYY-MM-DD').pack(side='left',padx=(24,6))
+        self.pay_date=tk.StringVar();ttk.Entry(top,textvariable=self.pay_date,width=14).pack(side='left')
+        self.pay_date.trace_add('write',self.invalidate_calculation)
+        ttk.Button(top,text='계산·검토',command=self.refresh_calculation).pack(side='left',padx=8)
+        self.summary_status=tk.StringVar(value='지급일을 입력한 후 계산하세요.')
+        ttk.Label(self.summary,textvariable=self.summary_status,style='Muted.TLabel').pack(anchor='w',pady=(8,12))
+        box=ttk.Frame(self.summary)
+        self.pay_tree=ttk.Treeview(box,columns=('name','gross','deduct','net','status'),show='headings')
+        for c,t,w in [('name','성명',90),('gross','총지급액',110),('deduct','총공제액',110),('net','차인지급액',110),('status','검토 사항',330)]:
+            self.pay_tree.heading(c,text=t);self.pay_tree.column(c,width=w,stretch=c=='status')
+        bar=ttk.Scrollbar(box,orient='vertical',command=self.pay_tree.yview);self.pay_tree.configure(yscrollcommand=bar.set)
+        self.pay_tree.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
+        actions=ttk.Frame(self.summary);actions.pack(side='bottom',fill='x',pady=(10,0))
+        ttk.Button(actions,text='선택 직원 급여 수정',command=self.edit_pay).pack(side='left')
+        ttk.Button(actions,text='검토 사항 상세',command=self.show_issues).pack(side='left',padx=8)
+        ttk.Button(actions,text='급여대장 엑셀 저장',command=self.export_workbook).pack(side='right')
+        box.pack(fill='both',expand=True)
+
+    def show_issues(self):
+        if not self.calculation:
+            messagebox.showinfo('검토 사항','먼저 급여를 계산하세요.');return
+        selected=self.pay_tree.selection()
+        name=self.pay_tree.item(selected[0],'values')[0] if selected else None
+        lines=['전체 검토 사항']
+        lines.extend('• '+item for item in self.calculation['issues'])
+        if not self.calculation['issues']:lines.append('없음')
+        for e in self.calculation['employees']:
+            if name and e['name']!=name:continue
+            if not name and not e['issues'] and not e['warnings']:continue
+            lines.append('\n'+e['name'])
+            details=e['issues']+e['warnings']
+            lines.extend('• '+item for item in details)
+            if not details:lines.append('검토 사항 없음')
+        win=tk.Toplevel(self);win.title('급여 검토 사항');win.geometry('720x500');win.transient(self)
+        frame=ttk.Frame(win,padding=16);frame.pack(fill='both',expand=True)
+        scroll=ttk.Scrollbar(frame,orient='vertical');scroll.pack(side='right',fill='y')
+        text=tk.Text(frame,wrap='word',yscrollcommand=scroll.set,padx=12,pady=12)
+        scroll.configure(command=text.yview);text.pack(fill='both',expand=True)
+        text.insert('1.0','\n'.join(lines));text.configure(state='disabled')
+
+    def export_workbook(self):
+        try:
+            result,paydate=self._ready_result()
+            accounts={}
+            for employee in result['employees']:
+                name=employee['name'];accounts[name]=self.contacts.read(name).get('accounts',[])
+                try:allocate(employee['net'],accounts[name])
+                except ValueError as e:raise ValueError(f'{name}: {e}') from None
+            path=filedialog.asksaveasfilename(title='급여대장 저장',defaultextension='.xlsx',
+                initialfile=f'{self.store.period}_급여대장.xlsx',filetypes=[('Excel 통합 문서','*.xlsx')])
+            if not path:return
+            export_payroll(self.store.template_path(),path,result,accounts)
+            self.status.set('급여대장을 저장했습니다. 실제 지급 전 결과 검증이 필요합니다.')
+            messagebox.showinfo('저장 완료','급여대장을 저장했습니다. 실제 지급 전 결과를 검증하세요.')
+        except Exception as e:messagebox.showerror('급여대장 저장 실패',str(e))
+
+    def refresh_calculation(self):
+        try:
+            pay_date=date.fromisoformat(self.pay_date.get().strip())
+            self.store.set_pref('paydate:'+self.store.period,pay_date.isoformat())
+            result=calculate_month(self.store,pay_date);self.calculation=result;self.calculation_date=pay_date
+            self.pay_tree.delete(*self.pay_tree.get_children())
+            for employee in result['employees']:
+                detail=' / '.join(employee['issues']) or '계산됨'
+                self.pay_tree.insert('','end',values=(employee['name'],f"{employee['gross']:,}",f"{employee['deduct']:,}",f"{employee['net']:,}",detail))
+            msg='검토 필요' if not result['ready'] else '계산 완료 · 결과 검증 필요'
+            if result['issues']:msg+=' / '+' / '.join(result['issues'][:2])
+            self.summary_status.set(f"{msg}   지급 {result['gross']:,}원 · 공제 {result['deduct']:,}원 · 차인 {result['net']:,}원")
+        except ValueError as e:messagebox.showerror('급여 계산 확인',str(e))
+
+    def edit_pay(self):
+        selected=self.pay_tree.selection()
+        if not selected:return
+        name=self.pay_tree.item(selected[0],'values')[0]
+        cfg=self.store.get_pref('payedit:'+self.store.period+':'+name,{})
+        win=tk.Toplevel(self);win.title('급여 항목 수정');win.transient(self);win.grab_set()
+        p=ttk.Frame(win,padding=18);p.pack(fill='both',expand=True)
+        ttk.Label(p,text=f'{name} · {self.store.period}',style='Heading.TLabel').grid(row=0,column=0,columnspan=4,sticky='w')
+        ttk.Label(p,text='직접 수정할 항목만 원 단위로 입력합니다. 빈칸은 원래 계산값을 사용합니다.',style='Muted.TLabel').grid(row=1,column=0,columnspan=4,sticky='w',pady=(4,10))
+        labels=[x for x,_ in PAY_FIELDS]+['비과세급식비','통상급식비','정액시간외금액','시간외근무수당']+[x for x,_ in INS_FIELDS]+['소득세','지방소득세']
+        fields={}
+        for i,label in enumerate(labels):
+            r=2+i//2;c=(i%2)*2
+            ttk.Label(p,text=label).grid(row=r,column=c,sticky='w',padx=(0,10),pady=4)
+            fields[label]=tk.StringVar(value=str(cfg[label]) if label in cfg else '')
+            ttk.Entry(p,textvariable=fields[label],width=16).grid(row=r,column=c+1,padx=(0,18),pady=4)
+        def save():
+            try:
+                edits={k:int(v.get().strip().replace(',','')) for k,v in fields.items() if v.get().strip()}
+                self.store.set_pref('payedit:'+self.store.period+':'+name,edits)
+                win.destroy();self.refresh_calculation()
+            except ValueError:messagebox.showerror('급여 항목 확인','금액은 정수 원 단위로 입력하세요.',parent=win)
+        ttk.Button(p,text='저장',command=save).grid(row=2+(len(labels)+1)//2,column=3,sticky='e',pady=(14,0))
+
+    def import_contacts(self):
+        path=filedialog.askopenfilename(title='수신자 엑셀 선택',filetypes=[('Excel 통합 문서','*.xlsx')])
+        if not path:return
+        try:
+            count=self.contacts.import_excel(path);self.status.set(f'수신자 정보 {count}건을 저장했습니다.');self.refresh_contacts()
+        except Exception as e:messagebox.showerror('수신자 자료 확인',str(e))
+
+    def preview_accounts(self):
+        try:candidates,skipped=self.contacts.template_account_candidates()
+        except Exception as e:messagebox.showerror('계좌 가져오기',str(e));return
+        if not candidates:
+            messagebox.showinfo('계좌 가져오기','새로 가져올 단일 계좌가 없습니다. 분할 계좌나 누락 계좌는 직접 등록하세요.');return
+        win=tk.Toplevel(self);win.title('기존 급여대장 계좌 검토');win.geometry('700x480');win.transient(self);win.grab_set()
+        frame=ttk.Frame(win,padding=18);frame.pack(fill='both',expand=True)
+        ttk.Label(frame,text=f'가져올 단일 계좌 {len(candidates)}건',style='Heading.TLabel').pack(anchor='w')
+        note='기존에 저장한 계좌는 유지합니다. 분할 지급이 있는 직원은 직접 등록하세요.'
+        if skipped:note+=' 분할·중복 행: '+', '.join(skipped[:8])
+        ttk.Label(frame,text=note,style='Muted.TLabel',wraplength=650).pack(anchor='w',pady=(6,12))
+        tree=ttk.Treeview(frame,columns=('name','bank','number'),show='headings')
+        for key,label in [('name','성명'),('bank','은행'),('number','계좌번호')]:tree.heading(key,text=label)
+        for name,a in candidates.items():tree.insert('','end',values=(name,a['bank'],a['number']))
+        tree.pack(fill='both',expand=True)
+        def save():
+            try:
+                count=self.contacts.import_single_accounts(candidates);win.destroy();self.status.set(f'기존 대장 계좌 {count}건을 저장했습니다.')
+            except Exception as e:messagebox.showerror('계좌 가져오기 실패',str(e),parent=win)
+        ttk.Button(frame,text='검토한 계좌 저장',command=save).pack(anchor='e',pady=(12,0))
+
+    def edit_contact(self):
+        selected=self.contact_tree.selection()
+        if not selected:return
+        name=self.contact_tree.item(selected[0],'values')[0]
+        try:current=self.contacts.read(name)
+        except Exception as e:messagebox.showerror('수신자 정보 확인',str(e));return
+        win=tk.Toplevel(self);win.title('수신자 정보 수정');win.transient(self);win.grab_set()
+        p=ttk.Frame(win,padding=20);p.pack()
+        ttk.Label(p,text=name,style='Heading.TLabel').grid(row=0,column=0,columnspan=2,sticky='w',pady=(0,12))
+        email=tk.StringVar(value=current.get('email',''));birth=tk.StringVar()
+        ttk.Label(p,text='이메일').grid(row=1,column=0,sticky='w',padx=(0,12),pady=6)
+        ttk.Entry(p,textvariable=email,width=36).grid(row=1,column=1,sticky='w',pady=6)
+        ttk.Label(p,text='생년월일 6자리').grid(row=2,column=0,sticky='w',padx=(0,12),pady=6)
+        ttk.Entry(p,textvariable=birth,show='*',width=20).grid(row=2,column=1,sticky='w',pady=6)
+        ttk.Label(p,text='생년월일을 변경하지 않으려면 비워 두세요.',style='Muted.TLabel').grid(row=3,column=0,columnspan=2,sticky='w')
+        def save():
+            try:
+                self.contacts.save(name,email=email.get(),birth=birth.get() or None)
+                win.destroy();self.refresh_contacts()
+            except Exception as e:messagebox.showerror('입력 확인',str(e),parent=win)
+        ttk.Button(p,text='저장',command=save).grid(row=4,column=1,sticky='e',pady=(14,0))
+
+    def edit_accounts(self):
+        selected=self.contact_tree.selection()
+        if not selected:return
+        name=self.contact_tree.item(selected[0],'values')[0]
+        try:accounts=sorted(self.contacts.read(name).get('accounts',[]),key=lambda a:a.get('amount') is not None)
+        except Exception as e:messagebox.showerror('계좌 확인',str(e));return
+        if len(accounts)>3:
+            messagebox.showerror('계좌 확인','현재 화면에서 표시할 수 있는 계좌 수를 초과했습니다.');return
+        win=tk.Toplevel(self);win.title('지급 계좌');win.transient(self);win.grab_set()
+        p=ttk.Frame(win,padding=20);p.pack()
+        ttk.Label(p,text=f'{name} 지급 계좌',style='Heading.TLabel').grid(row=0,column=0,columnspan=4,sticky='w')
+        ttk.Label(p,text='주계좌에 잔액을 지급하고, 추가 계좌에는 입력한 금액을 지급합니다.',style='Muted.TLabel').grid(row=1,column=0,columnspan=4,sticky='w',pady=(5,12))
+        for c,title in enumerate(('구분','은행','계좌번호','분할 금액(원)')):ttk.Label(p,text=title).grid(row=2,column=c,sticky='w')
+        fields=[]
+        for i in range(3):
+            a=accounts[i] if i<len(accounts) else {}
+            bank=tk.StringVar(value=a.get('bank',''));number=tk.StringVar(value=a.get('number',''))
+            amount=tk.StringVar(value=str(a['amount']) if a.get('amount') is not None else '')
+            ttk.Label(p,text='주계좌' if i==0 else f'추가 {i}').grid(row=i+3,column=0,sticky='w',pady=5)
+            ttk.Entry(p,textvariable=bank,width=14).grid(row=i+3,column=1,padx=4)
+            ttk.Entry(p,textvariable=number,width=24).grid(row=i+3,column=2,padx=4)
+            if i==0:ttk.Label(p,text='잔액').grid(row=i+3,column=3)
+            else:ttk.Entry(p,textvariable=amount,width=15).grid(row=i+3,column=3,padx=4)
+            fields.append((bank,number,amount))
+        def save():
+            try:
+                out=[]
+                for i,(bank,number,amount) in enumerate(fields):
+                    b,n,v=bank.get().strip(),number.get().strip(),amount.get().strip()
+                    if i and not any((b,n,v)):continue
+                    out.append({'bank':b,'number':n,'amount':None if i==0 else int(v.replace(',',''))})
+                self.contacts.save_accounts(name,out);win.destroy();self.refresh_contacts()
+            except ValueError as e:messagebox.showerror('계좌 입력 확인',str(e),parent=win)
+        ttk.Button(p,text='저장',command=save).grid(row=6,column=3,sticky='e',pady=(12,0))
+
+    def refresh_contacts(self):
+        self.contact_tree.delete(*self.contact_tree.get_children())
+        for _,row in self.store.rows('payroll'):
+            name=str(row[2]).strip()
+            try:
+                contact=self.contacts.read(name)
+                self.contact_tree.insert('','end',values=(name,contact.get('email') or '미등록','등록됨' if contact.get('birth') else '미등록'))
+            except Exception:
+                self.contact_tree.insert('','end',values=(name,'읽기 실패','읽기 실패'))
+
+    def edit_ratio(self):
+        choice=self.staff_tree.selection()
+        if not choice:return
+        name=self.staff_tree.item(choice[0],'values')[0]
+        win=tk.Toplevel(self);win.title('소득세 적용 비율');win.transient(self);win.grab_set()
+        ttk.Label(win,text=f'{name} 직원의 소득세 적용 비율',padding=15).pack(anchor='w')
+        val=tk.StringVar(value=str(self.store.get_pref('tax:'+name,100)))
+        for ratio in ('80','100','120'):ttk.Radiobutton(win,text=ratio+'%',variable=val,value=ratio).pack(anchor='w',padx=18)
+        def save():
+            self.store.set_pref('tax:'+name,int(val.get()));win.destroy();self.refresh_staff()
+        ttk.Button(win,text='저장',command=save).pack(pady=15)
+
+    def refresh(self):
+        self.period_label.configure(text=f'현재 급여월  {self.store.period}')
+        self.pay_date.set(self.store.get_pref('paydate:'+self.store.period,''))
+        self.pay_tree.delete(*self.pay_tree.get_children())
+        self.summary_status.set('지급일을 입력한 후 계산하세요.')
+        sources={k:(n,d) for k,n,d in self.store.sources()}
+        for kind,label in self.source_labels.items():
+            label.configure(text=f'{sources[kind][0]} · {len(self.store.rows(kind))}건' if kind in sources else '등록되지 않음')
+        self.refresh_staff();self.refresh_review();self.refresh_insurance();self.refresh_contacts()
+
+    def refresh_insurance(self):
+        self.ins_tree.delete(*self.ins_tree.get_children())
+        payroll=self.store.rows('payroll');sources={kind:self.store.rows(kind) for kind in ('health','pension','employment')}
+        matched=reconcile(payroll,sources)
+        invalid=[]
+        for kind,rows in sources.items():
+            for rowno,row in rows:
+                try:extract(kind,row)
+                except (ValueError,IndexError,TypeError) as exc:invalid.append(f'{LABELS[kind]} {rowno}행: {exc}')
+        for _,row in payroll:
+            name=str(row[2]).strip();entry=matched[name];values=entry['금액'];numbers=[];missing=[]
+            for key,index in [('건강보험',24),('장기요양보험',25),('국민연금',26),('고용보험',27)]:
+                if key in values:numbers.append(f'{values[key]:,}')
+                else:
+                    old=row[index]
+                    numbers.append(f'{old:,}' if isinstance(old,(int,float)) else '미입력')
+                    missing.append(key)
+            status=' / '.join(entry['상태']) if entry['상태'] else ('기존값 유지: '+', '.join(missing) if missing else '고지액 대조됨')
+            self.ins_tree.insert('','end',values=(name,*numbers,status))
+        if invalid:self.status.set(f'보험 고지 {len(invalid)}건에 오류가 있습니다. 첫 오류: {invalid[0]}')
+
+    def refresh_staff(self):
+        self.staff_tree.delete(*self.staff_tree.get_children())
+        month=self.store.get_pref('pay_month',date.today().strftime('%Y-%m'))
+        for _,row in self.store.rows('payroll'):
+            name=str(row[2]);fixed=self.store.get_pref('fixed:'+month+':'+name,600)
+            self.staff_tree.insert('', 'end',values=(name,row[1] or '', '시간외 제외' if name in EXCLUDED else f'{fixed}분',str(self.store.get_pref('tax:'+name,100))+'%'))
+
+    def refresh_review(self):
+        self.tree.delete(*self.tree.get_children());self.groups,self.parse_errors=overtime_records(self.store)
+        for key,records in sorted(self.groups.items()):
+            cfg=self.store.get_pref('day:'+key[0]+':'+key[1],{})
+            try:
+                breaks=[(minute(a),minute(b,end=True)) for a,b in cfg.get('breaks',[])] if cfg.get('breaks') else None
+                result=calculate_day(records,holiday=override_from_config(cfg),breaks=breaks,include_zero=cfg.get('include_zero',False),deduction_override=cfg.get('deduction_override'),buckets_override=cfg.get('buckets_override'))
+                state=' / '.join(result['blocked'] or result['warnings']) or '검토 필요'
+                t=' · '.join(f'{x}% {n}분' for x,n in sorted(result['buckets'].items())) or '—'
+                self.tree.insert('', 'end',iid=key[0]+'|'+key[1],values=(key[0],key[1],f"{result['gross']}분",f"{result['break']}분",t,state))
+            except Exception as e:self.tree.insert('', 'end',iid=key[0]+'|'+key[1],values=(key[0],key[1],'—','—','—',f'확인 필요: {e}'))
+        if self.parse_errors:self.status.set(f'시간외 자료 {len(self.parse_errors)}건을 읽지 못했습니다. 원본을 확인하세요. 첫 오류: {self.parse_errors[0]}')
+
+    def edit_day(self):
+        selection=self.tree.selection()
+        if not selection:return
+        day,name=selection[0].split('|',1);key=(day,name);records=self.groups[key]
+        cfg=self.store.get_pref('day:'+day+':'+name,{})
+        win=tk.Toplevel(self);win.title('근무일 검토')
+        win.geometry(f'{min(850,win.winfo_screenwidth()-40)}x{min(720,win.winfo_screenheight()-100)}');win.transient(self);win.grab_set()
+        shell=ttk.Frame(win);shell.pack(fill='both',expand=True)
+        canvas=tk.Canvas(shell,highlightthickness=0,background='#f4f6f8')
+        bar=ttk.Scrollbar(shell,orient='vertical',command=canvas.yview);canvas.configure(yscrollcommand=bar.set)
+        canvas.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
+        p=ttk.Frame(canvas,padding=20);window=canvas.create_window((0,0),window=p,anchor='nw')
+        p.bind('<Configure>',lambda e:canvas.configure(scrollregion=canvas.bbox('all')))
+        canvas.bind('<Configure>',lambda e:canvas.itemconfigure(window,width=e.width))
+        ttk.Label(p,text=f'{day}  {name}',style='Heading.TLabel').pack(anchor='w')
+        for r in records:
+            def fmt(x):return '누락' if x is None else ('익일 ' if x>=1440 else '')+f'{(x%1440)//60:02}:{x%60:02}'
+            line=ttk.Frame(p);line.pack(fill='x',pady=2)
+            ttk.Label(line,text=f'No.{r.number}  {r.kind}  신청 {fmt(r.start)}–{fmt(r.end)}  출퇴근 {fmt(r.clock_in)}–{fmt(r.clock_out)}  원본 인정 {r.raw_accepted}분').pack(side='left')
+            ttk.Button(line,text='기록 수정',command=lambda item=r:self.edit_record(win,item)).pack(side='right')
+        override=cfg.get('holiday_override','holiday' if cfg.get('holiday') else 'auto')
+        is_holiday=tk.StringVar(value=override);include_zero=tk.BooleanVar(value=cfg.get('include_zero',False))
+        reviewed=tk.BooleanVar(value=cfg.get('reviewed',False))
+        dayname=holiday_name(date.fromisoformat(day))
+        ttk.Label(p,text='근무일 분류'+(f' · {dayname}' if dayname else '')).pack(anchor='w',pady=(10,0))
+        choices=ttk.Frame(p);choices.pack(anchor='w')
+        for label,value in [('자동','auto'),('휴일','holiday'),('평일','workday')]:ttk.Radiobutton(choices,text=label,variable=is_holiday,value=value).pack(side='left',padx=(0,10))
+        ttk.Checkbutton(p,text='원본 인정 0분 기록도 계산에 포함',variable=include_zero).pack(anchor='w')
+        ttk.Checkbutton(p,text='이 날짜의 경고와 기록을 확인했습니다',variable=reviewed).pack(anchor='w')
+        ttk.Label(p,text='휴게시간 구간  (예: 12:00–13:00)',style='Heading.TLabel').pack(anchor='w',pady=(18,4))
+        ttk.Label(p,text='가산율에 영향을 주는 경우 실제 구간과 공제 시간 합계를 입력하세요.',style='Muted.TLabel').pack(anchor='w')
+        entries=[]
+        for i in range(3):
+            row=ttk.Frame(p);row.pack(anchor='w',pady=3)
+            a=tk.StringVar(value=(cfg.get('breaks',[])[i][0] if i<len(cfg.get('breaks',[])) else ''))
+            b=tk.StringVar(value=(cfg.get('breaks',[])[i][1] if i<len(cfg.get('breaks',[])) else ''))
+            ttk.Entry(row,textvariable=a,width=10).pack(side='left');ttk.Label(row,text='  ~  ').pack(side='left');ttk.Entry(row,textvariable=b,width=10).pack(side='left');entries.append((a,b))
+        overrides=ttk.Frame(p);overrides.pack(anchor='w',pady=(10,0))
+        ttk.Label(overrides,text='공제분 직접 수정').grid(row=0,column=0,sticky='w',padx=(0,8))
+        deduct=tk.StringVar(value=str(cfg['deduction_override']) if cfg.get('deduction_override') is not None else '')
+        ttk.Entry(overrides,textvariable=deduct,width=8).grid(row=0,column=1,sticky='w')
+        ttk.Label(overrides,text='인정분 직접 수정 (비우면 자동)').grid(row=1,column=0,columnspan=2,sticky='w',pady=(8,2))
+        manual_values={}
+        for i,rate in enumerate((100,150,200,250)):
+            old=cfg.get('buckets_override') or {}
+            manual_values[rate]=tk.StringVar(value=str(old[str(rate)]) if str(rate) in old else '')
+            ttk.Label(overrides,text=f'{rate}%').grid(row=2,column=i*2,sticky='w')
+            ttk.Entry(overrides,textvariable=manual_values[rate],width=7).grid(row=2,column=i*2+1,padx=(3,10))
+        def save():
+            try:
+                rests=[]
+                for a,b in entries:
+                    if not a.get().strip() and not b.get().strip():continue
+                    minute(a.get());minute(b.get(),end=True);rests.append([a.get().strip(),b.get().strip()])
+                value=deduct.get().strip();deduction=int(value) if value else None
+                if deduction is not None and deduction<0:raise ValueError('공제분은 0 이상의 정수여야 합니다.')
+                manual={str(rate):int(var.get().strip() or '0') for rate,var in manual_values.items()} if any(v.get().strip() for v in manual_values.values()) else None
+                if manual and any(v<0 for v in manual.values()):raise ValueError('인정분은 0 이상의 정수여야 합니다.')
+                self.store.set_pref('day:'+day+':'+name,{'holiday_override':is_holiday.get(),'include_zero':include_zero.get(),'breaks':rests,'reviewed':reviewed.get(),'deduction_override':deduction,'buckets_override':manual})
+                win.destroy();self.refresh_review()
+            except ValueError as e:messagebox.showerror('입력 확인',str(e),parent=win)
+        ttk.Button(p,text='검토 내용 저장',command=save).pack(anchor='e',pady=(15,0))
+
+    def edit_record(self, parent, record):
+        win=tk.Toplevel(parent);win.title(f'기록 수정 · No.{record.number}');win.transient(parent);win.grab_set()
+        p=ttk.Frame(win,padding=20);p.pack(fill='both',expand=True)
+        ttk.Label(p,text='신청과 출퇴근 기록 수정',style='Heading.TLabel').grid(row=0,column=0,columnspan=2,sticky='w',pady=(0,12))
+        recordkey=f'record:{record.day.isoformat()}:{record.name}:{record.number}'
+        saved=self.store.get_pref(recordkey,{})
+        def fmt(n):return '' if n is None else f'{(n%1440)//60:02}:{n%60:02}'
+        values={'kind':tk.StringVar(value=record.kind),'start':tk.StringVar(value=fmt(record.start)),
+                'end':tk.StringVar(value=fmt(record.end)),'clock_in':tk.StringVar(value=fmt(record.clock_in)),
+                'clock_out':tk.StringVar(value=fmt(record.clock_out))}
+        labels=[('kind','근무구분'),('start','신청 시작'),('end','신청 종료'),('clock_in','출근시간'),('clock_out','퇴근시간')]
+        for i,(k,label) in enumerate(labels,1):
+            ttk.Label(p,text=label).grid(row=i,column=0,sticky='w',pady=5,padx=(0,20))
+            if k=='kind':widget=ttk.Combobox(p,textvariable=values[k],values=('연장근무','휴일근무','새벽근무','제외'),state='readonly',width=18)
+            else:widget=ttk.Entry(p,textvariable=values[k],width=20)
+            widget.grid(row=i,column=1,sticky='w',pady=5)
+        day_labels={'auto':'자동','same':'신청일','next':'다음 날'}
+        in_day=tk.StringVar(value=day_labels.get(saved.get('in_day'),'자동'))
+        out_day=tk.StringVar(value=day_labels.get(saved.get('out_day'),'자동'))
+        for i,(label,var) in enumerate((('출근 날짜',in_day),('퇴근 날짜',out_day)),6):
+            ttk.Label(p,text=label).grid(row=i,column=0,sticky='w',pady=5,padx=(0,20))
+            ttk.Combobox(p,textvariable=var,values=('자동','신청일','다음 날'),state='readonly',width=18).grid(row=i,column=1,sticky='w',pady=5)
+        include=tk.BooleanVar(value=record.raw_accepted is None)
+        ttk.Checkbutton(p,text='이 기록의 원본 인정 0분 제외 해제',variable=include).grid(row=8,column=0,columnspan=2,sticky='w',pady=10)
+        def save():
+            try:
+                data={k:v.get().strip() for k,v in values.items()}
+                days={'자동':'auto','신청일':'same','다음 날':'next'}
+                data['in_day']=days[in_day.get()];data['out_day']=days[out_day.get()]
+                choice={'same':False,'next':True}
+                parse_times(data['start'],data['end'],data['clock_in'],data['clock_out'],in_next=choice.get(data['in_day']),out_next=choice.get(data['out_day']))
+                data['include_zero']=include.get()
+                self.store.set_pref(recordkey,data)
+                daykey=f'day:{record.day.isoformat()}:{record.name}'
+                daycfg=self.store.get_pref(daykey,{})
+                daycfg['reviewed']=False;self.store.set_pref(daykey,daycfg)
+                win.destroy();parent.destroy();self.refresh_review()
+            except ValueError as e:messagebox.showerror('입력 확인',str(e),parent=win)
+        ttk.Button(p,text='저장',command=save).grid(row=9,column=1,sticky='e',pady=(10,0))
+
+
+def main():App().mainloop()
+if __name__ == '__main__':main()

@@ -1,0 +1,438 @@
+import os
+from pathlib import Path
+os.environ['PIEF_POLICY_FILE']=str(Path(__file__).resolve().parent/'fake-policy.json')
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from piefsalary.overtime import Record, calculate_day, minute, duration_text
+from piefsalary.storage import Store
+
+
+def rec(no, start, end, *, kind='휴일근무', name='테스트', raw=60, day=date(2026,10,17), cin=None, cout=None):
+    return Record(no,name,day,kind,minute(start),minute(end,end=True),minute(cin or start),minute(cout or end,end=True),raw)
+
+
+class OvertimeTests(unittest.TestCase):
+    def test_exact_thresholds(self):
+        for end,gross,deduct,paid in [('12:59',239,0,239),('13:00',240,30,210),('17:00',480,60,420)]:
+            r=calculate_day([rec(1,'09:00',end)])
+            self.assertEqual((r['gross'],r['break'],sum(r['buckets'].values())),(gross,deduct,paid))
+        result=calculate_day([rec(1,'09:00','21:00')],breaks=[(12*60,13*60),(16*60,16*60+30)])
+        self.assertEqual((result['gross'],result['break'],result['buckets']), (720,90,{150:480,200:150}))
+    def test_split_application_daily(self):
+        result=calculate_day([rec(1,'10:00','12:00'),rec(2,'12:00','21:00')],breaks=[(12*60,13*60)])
+        self.assertEqual(result['buckets'],{150:480,200:120})
+    def test_weekday_one_deduction_night_needs_placement(self):
+        rows=[rec(1,'18:00','22:00',kind='연장근무',day=date(2026,10,12)),rec(2,'22:00','23:54',kind='연장근무',day=date(2026,10,12))]
+        self.assertTrue(calculate_day(rows)['blocked'])
+        self.assertEqual(calculate_day(rows,breaks=[(18*60,19*60)])['buckets'],{150:180,200:114})
+    def test_overlap_does_not_double_count(self):
+        self.assertTrue(calculate_day([rec(1,'09:00','12:00'),rec(2,'11:00','13:00')])['blocked'])
+    def test_missing_punch_and_exclusion(self):
+        r=Record(1,'테스트',date(2026,10,12),'연장근무',1080,1260,None,None,60)
+        x=calculate_day([r]);self.assertEqual(x['gross'],0);self.assertEqual(len(x['warnings']),2)
+        self.assertEqual(calculate_day([rec(1,'09:00','17:00',name='가상대표')])['gross'],0)
+    def test_zero_review(self):
+        self.assertEqual(calculate_day([rec(1,'09:00','17:00',raw=0)])['gross'],0)
+        self.assertEqual(calculate_day([rec(1,'09:00','17:00',raw=0)],include_zero=True)['gross'],480)
+    def test_time(self):
+        self.assertEqual(minute('00:00',end=True),1440)
+        self.assertEqual(duration_text('3시간 30분'),210)
+        with self.assertRaises(ValueError): minute('25:00')
+
+
+class ImportTests(unittest.TestCase):
+    def test_synthetic_workbooks(self):
+        from openpyxl import Workbook
+        with tempfile.TemporaryDirectory() as tmp:
+            store=Store(tmp)
+            folder=Path(tmp)
+            wb=Workbook();ws=wb.active;ws.title='급여 상세내역(최종)';ws['A3']='정규직';ws['C3']='가상직원'
+            payroll=folder/'payroll.xlsx';wb.save(payroll)
+            wb=Workbook();ws=wb.active;ws.append(['No','이름','부서']);ws.append([1,'가상직원','가상팀'])
+            overtime=folder/'overtime.xlsx';wb.save(overtime)
+            wb=Workbook();ws=wb.active;head=['고지년월']+[None]*5+['성명'];ws.append(head);ws.append(['202610']+[None]*5+['가상직원','가상번호'])
+            health=folder/'health.xlsx';wb.save(health)
+            wb=Workbook();ws=wb.active;ws.append(['통보서']);ws.append([]);ws.append(['고지년월',None,'성명']);ws.append(['2026-10',None,'가상직원','가상번호'])
+            pension=folder/'pension.xlsx';wb.save(pension)
+            wb=Workbook();ws=wb.active;ws.append(['머리글']);ws.append(['순번',None,'근로자명']);ws.append(['1',None,'가상직원','생년월일','원부번호'])
+            employment=folder/'employment.xlsx';wb.save(employment)
+            for kind,path in [('payroll',payroll),('overtime',overtime),('health',health),('pension',pension),('employment',employment)]:
+                self.assertEqual(store.import_file(kind,path),1)
+                self.assertEqual(len(store.rows(kind)),1)
+            self.assertIsNone(store.rows('health')[0][1][7])
+            self.assertIsNone(store.rows('pension')[0][1][3])
+            self.assertIsNone(store.rows('employment')[0][1][3])
+            store.set_pref('tax:test',80)
+            store.db.close()
+            store=Store(tmp)
+            self.assertEqual(store.get_pref('tax:test'),80)
+            self.assertEqual(store.template_path().read_bytes(),payroll.read_bytes())
+
+    def test_periods_preserve_history_and_carry_payroll_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=Store(tmp);s.set_period('2040-10',carry_payroll=False)
+            s.replace('payroll','master.xlsx',[(3,['정규직','팀','직원'])])
+            s.replace('overtime','oct.xlsx',[(2,[1,'직원'])]);s.set_pref('day:2026-10-01:직원',{'holiday':True})
+            s.set_pref('tax:직원',80);s.set_period('2040-11')
+            self.assertEqual(len(s.rows('payroll')),1);self.assertEqual(s.rows('overtime'),[])
+            self.assertIsNone(s.get_pref('day:2026-10-01:직원'))
+            s.replace('overtime','nov.xlsx',[(2,[2,'직원'])]);s.db.close()
+            s=Store(tmp);self.assertEqual(s.period,'2040-11')
+            s.set_period('2040-10');self.assertEqual(s.rows('overtime')[0][1][0],1)
+            self.assertEqual(s.get_pref('day:2026-10-01:직원'),{'holiday':True})
+            self.assertEqual(s.get_pref('tax:직원'),80)
+
+class InsuranceTests(unittest.TestCase):
+    def test_worker_only_and_adjustments(self):
+        from piefsalary.insurance import extract
+        row=[0]*35;row[6]='직원';row[17]=100;row[18]=-20;row[26]=12;row[27]=2;row[32]=3;row[33]=1;row[34]=98
+        self.assertEqual(extract('health',row)[1], {'건강보험':83,'장기요양보험':15})
+        row[34]=99
+        with self.assertRaises(ValueError):extract('health',row)
+        employment=[0]*26;employment[2]='직원';employment[22]=-100;employment[23]=5000
+        self.assertEqual(extract('employment',employment)[1]['고용보험'],-100)
+    def test_duplicate_not_matched(self):
+        from piefsalary.insurance import reconcile
+        payroll=[(1,['정규직','팀','직원']),(2,['정규직','팀','직원'])]
+        row=[0]*26;row[2]='직원';row[22]=500
+        result=reconcile(payroll,{'employment':[(1,row)]})
+        self.assertFalse(result['직원']['금액'])
+        self.assertTrue(result['직원']['상태'])
+
+class AllowanceTests(unittest.TestCase):
+    def test_separate_truncation_and_buckets(self):
+        from piefsalary.payroll import overtime_allowance
+        x=overtime_allowance(3135000,160000,175000,0,{150:180,200:114},600)
+        self.assertEqual(x['ordinary_wage'],3470000)
+        self.assertEqual(x['actual'],137800)
+        self.assertEqual(x['fixed'],249040)
+        self.assertEqual(x['total'],386840)
+    def test_manual_fixed_and_validation(self):
+        from piefsalary.payroll import overtime_allowance
+        self.assertEqual(overtime_allowance(1000000,0,0,0,{},fixed_override=240630)['fixed'],240630)
+        with self.assertRaises(ValueError):overtime_allowance(1000000,0,0,0,{150:-1})
+
+class PayslipTests(unittest.TestCase):
+    def test_totals_include_refund(self):
+        from piefsalary.payslip import Payslip, OvertimeDetail
+        slip=Payslip('직원',date(2026,11,25),'2026-11',{'기본급':3000000,'시간외근무수당':200000},{'고용보험':-10000,'소득세':100000},(OvertimeDetail('연장',120,'통상시급 × 1.5 × 2시간'),))
+        self.assertEqual(slip.totals(),{'지급총액':3200000,'공제총액':90000,'차인지급액':3110000})
+    def test_reject_invalid_inputs(self):
+        from piefsalary.payslip import Payslip
+        with self.assertRaises(ValueError):Payslip('',date(2026,11,25),'2026-11',{'기본급':2000000},{'소득세':1.5}).totals()
+
+class PayslipPdfTests(unittest.TestCase):
+    def test_encrypted_pdf_and_expected_values(self):
+        import fitz
+        from piefsalary.payslip import Payslip
+        from piefsalary.payslip_pdf import create_payslip_pdf
+        slip=Payslip('테스트 직원',date(2026,11,20),'2026년 11월',{'기본급':3000000,'시간외근무수당':200000},{'건강보험':100000,'소득세':50000})
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'명세서.pdf'
+            create_payslip_pdf(slip,path,'900101',department='기획팀',weekday='2일 / 3시간',accepted='3시간',overtime_calculation='통상임금 기준 시간외수당')
+            self.assertLess(path.stat().st_size,2_000_000)
+            doc=fitz.open(path)
+            self.assertTrue(doc.needs_pass)
+            self.assertFalse(doc.authenticate('111111'))
+            self.assertTrue(doc.authenticate('900101'))
+            text=doc[0].get_text()
+            for expected in ('테스트 직원','3,200,000원','3,050,000원','시간외근무수당 내역','통상임금 기준 시간외수당'):
+                self.assertIn(expected,text)
+            self.assertNotIn('산출 근거:',text)
+            self.assertNotIn('본 명세서는 최종 급여 엑셀의 확정값을 기준으로 작성되었습니다.',text)
+            self.assertNotIn('아래 참고',text)
+            doc.close()
+    def test_missing_password_or_overtime_formula_is_rejected(self):
+        from piefsalary.payslip import Payslip
+        from piefsalary.payslip_pdf import create_payslip_pdf
+        slip=Payslip('직원',date(2026,11,20),'2026년 11월',{'시간외근무수당':1000},{})
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'x.pdf'
+            with self.assertRaises(ValueError):create_payslip_pdf(slip,p,'123')
+            with self.assertRaises(ValueError):create_payslip_pdf(slip,p,'900101')
+            self.assertFalse(p.exists())
+
+class ContactsTests(unittest.TestCase):
+    class FakeProtector:
+        def protect(self,data):return b'test:' + data[::-1]
+        def unprotect(self,data):
+            if not data.startswith(b'test:'):raise ValueError('invalid test blob')
+            return data[5:][::-1]
+    def test_birth_formats_and_validation(self):
+        from piefsalary.contacts import birth_six, validate_email
+        self.assertEqual(birth_six(date(2001,2,3)),'010203')
+        self.assertEqual(birth_six(10203),'010203')
+        self.assertEqual(birth_six('1999-12-31'),'991231')
+        with self.assertRaises(ValueError):birth_six('991332')
+        with self.assertRaises(ValueError):validate_email('broken address')
+    def test_import_merge_and_duplicate_atomicity(self):
+        from openpyxl import Workbook
+        from piefsalary.contacts import ContactBook
+        with tempfile.TemporaryDirectory() as tmp:
+            store=Store(tmp);store.replace('payroll','base',[(1,['정규직','팀','직원A']),(2,['정규직','팀','직원B'])])
+            book=ContactBook(store,self.FakeProtector());book.save('직원A',birth='010203')
+            wb=Workbook();ws=wb.active;ws.append(['성명','이메일']);ws.append(['직원A','worker@example.org']);p=Path(tmp)/'contacts.xlsx';wb.save(p)
+            self.assertEqual(book.import_excel(p),1)
+            self.assertEqual(book.read('직원A'),{'birth':'010203','email':'worker@example.org'})
+            ws.append(['직원A','different@example.org']);wb.save(p)
+            with self.assertRaises(ValueError):book.import_excel(p)
+            self.assertEqual(book.read('직원A')['email'],'worker@example.org')
+            self.assertNotIn(b'010203',store.db.execute('SELECT secret FROM contacts').fetchone()[0])
+
+class TaxTests(unittest.TestCase):
+    def test_legal_table_and_percentages(self):
+        from piefsalary.tax import withholding,tax_table
+        self.assertEqual(len(tax_table()),646)
+        dt=date(2026,11,20)
+        self.assertEqual(withholding(3_500_000,dt)['소득세'],127220)
+        self.assertEqual(withholding(4_000_000,dt,80),{'소득세':156760,'지방소득세':15670})
+        self.assertEqual(withholding(4_000_000,dt,120)['소득세'],235150)
+        self.assertEqual(withholding(1_060_000,dt,80)['소득세'],0)
+        self.assertEqual(withholding(9_999_999,dt)['소득세'],1503990)
+        self.assertEqual(withholding(10_000_000,dt)['소득세'],1507400)
+        self.assertEqual(withholding(12_000_000,dt)['소득세'],2218400)
+    def test_not_guess_future_year(self):
+        from piefsalary.tax import withholding
+        with self.assertRaises(ValueError):withholding(4_000_000,date(2027,1,20))
+
+class MonthCalculationTests(unittest.TestCase):
+    def _store(self,tmp):
+        s=Store(tmp);s.set_period('2026-11',carry_payroll=False)
+        row=[None]*32
+        row[0:3]=['정규직','가상팀','가상직원']
+        for index,value in {9:3000000,11:160000,12:175000,13:0,14:0,16:0,17:0,18:0,24:100000,25:10000,26:130000,27:30000}.items():row[index]=value
+        s.replace('payroll','synthetic.xlsx',[(3,row)])
+        ot=[1,'가상직원','가상팀','4급','2026-10-12','연장근무','18:00','21:00','09:00','21:00','3시간','1시간','3시간','2시간','','']
+        s.replace('overtime','synthetic.xlsx',[(2,ot)])
+        return s
+    def test_calculate_and_retain_existing_insurance(self):
+        from piefsalary.calculation import calculate_month
+        with tempfile.TemporaryDirectory() as tmp:
+            s=self._store(tmp);result=calculate_month(s,date(2026,11,20));self.assertTrue(result['ready'],result)
+            r=result['employees'][0]
+            self.assertEqual(r['buckets'],{150:120})
+            self.assertEqual(r['deductions']['국민연금'],130000)
+            self.assertEqual(r['gross']-r['deduct'],r['net'])
+            self.assertEqual(r['gross'],result['gross'])
+    def test_blocks_unreviewed_warning_and_special_meal(self):
+        from piefsalary.calculation import calculate_month
+        with tempfile.TemporaryDirectory() as tmp:
+            s=self._store(tmp);row=s.rows('overtime')[0][1];row[8]=None
+            s.replace('overtime','synthetic.xlsx',[(2,row)])
+            result=calculate_month(s,date(2026,11,20));self.assertFalse(result['ready'])
+            self.assertTrue(any('검토' in e for e in result['employees'][0]['issues']))
+            s.set_pref('day:2026-10-12:가상직원',{'reviewed':True})
+            self.assertTrue(calculate_month(s,date(2026,11,20))['ready'])
+            s.set_pref('payedit:2026-11:가상직원',{'정액급식비':200000})
+            self.assertFalse(calculate_month(s,date(2026,11,20))['ready'])
+            s.set_pref('payedit:2026-11:가상직원',{'정액급식비':200000,'비과세급식비':200000})
+            result=calculate_month(s,date(2026,11,20))
+            self.assertTrue(result['ready']);self.assertEqual(result['employees'][0]['ordinary_meal'],160000)
+
+class TransferTests(unittest.TestCase):
+    def test_split_and_guards(self):
+        from piefsalary.transfers import allocate
+        accounts=[{'bank':'은행A','number':'123-456','amount':None},{'bank':'은행B','number':'987-654','amount':200000}]
+        parts=allocate(1000000,accounts)
+        self.assertEqual([p['amount'] for p in parts],[800000,200000])
+        self.assertEqual(sum(p['amount'] for p in parts),1000000)
+        with self.assertRaises(ValueError):allocate(199999,accounts)
+        with self.assertRaises(ValueError):allocate(1000000,accounts+[accounts[0]])
+        with self.assertRaises(ValueError):allocate(-1,accounts)
+
+class WorkbookExportTests(unittest.TestCase):
+    def test_preserves_template_and_reconciles_synthetic_output(self):
+        from hashlib import sha256
+        from openpyxl import Workbook,load_workbook
+        from openpyxl.styles import PatternFill
+        from piefsalary.calculation import calculate_month
+        from piefsalary.excel_export import export_payroll
+        with tempfile.TemporaryDirectory() as tmp:
+            temp=Path(tmp);s=MonthCalculationTests()._store(tmp)
+            payroll=s.rows('payroll')[0][1];s.replace('payroll','synthetic.xlsx',[(5,payroll)])
+            wb=Workbook();cover=wb.active;cover.title='급여 지급현황';cover['A1']='old';cover['D5']=0
+            main=wb.create_sheet('급여 상세내역(최종)');main['A5']='정규직';main['C5']='가상직원';main['J5']=3000000
+            main['G5']=-36000000;main['K5']=-36000000
+            main['J5'].fill=PatternFill(fill_type='solid',fgColor='33AA55')
+            ot=wb.create_sheet('정액시간외 계산');ot['C4']='가상직원';ot['C5']='이전 직원';ot['X5']=999999
+            wb.create_sheet('시간외근무상세현황');wb.create_sheet('연가보상비 계산')
+            trans=wb.create_sheet('붙임5. 채주별급여지급내역');trans['A4']='오래된 직원';trans['F4']='111111';trans.merge_cells('A2:A3')
+            for name in ['급여 상세내역 (2)','승진자 급여내역','일할계산 참고','9월 4시간 미만 근로자 30분 공제']:wb.create_sheet(name)
+            template=temp/'template.xlsx';wb.save(template);before=sha256(template.read_bytes()).hexdigest()
+            result=calculate_month(s,date(2026,11,20));self.assertTrue(result['ready'],result)
+            accounts={'가상직원':[{'bank':'은행A','number':'123-456','amount':None},{'bank':'은행B','number':'987-654','amount':200000}]}
+            out=temp/'output.xlsx';export_payroll(template,out,result,accounts)
+            self.assertEqual(sha256(template.read_bytes()).hexdigest(),before)
+            saved=load_workbook(out,data_only=True)
+            self.assertEqual(len(saved.sheetnames),10)
+            self.assertEqual(saved['급여 상세내역(최종)']['W5'].value,result['gross'])
+            self.assertEqual(saved['급여 상세내역(최종)']['J5'].fill.fgColor.rgb,'0033AA55')
+            self.assertIsNone(saved['급여 상세내역(최종)']['G5'].value)
+            self.assertIsNone(saved['급여 상세내역(최종)']['K5'].value)
+            self.assertEqual(saved['급여 상세내역(최종)']['G51'].value,0)
+            self.assertEqual(saved['급여 상세내역(최종)']['AF51'].value,result['net'])
+            self.assertEqual(saved['급여 지급현황']['D5'].value,result['gross'])
+            self.assertEqual(saved['급여 지급현황']['D33'].value,result['net'])
+            self.assertEqual(saved['정액시간외 계산']['X5'].value,0)
+            self.assertEqual(saved['정액시간외 계산']['X46'].value,result['employees'][0]['earnings']['시간외근무수당'])
+            self.assertEqual(saved['붙임5. 채주별급여지급내역']['D4'].value+saved['붙임5. 채주별급여지급내역']['D5'].value,result['net'])
+            self.assertEqual(saved['붙임5. 채주별급여지급내역']['D6'].value,result['net'])
+            self.assertEqual(saved['붙임5. 채주별급여지급내역']['F4'].value,'123-456')
+            formula=load_workbook(out,data_only=False)
+            self.assertEqual(formula['급여 상세내역(최종)']['AF5'].value,'=W5-AE5')
+            self.assertEqual(formula['급여 상세내역(최종)']['P5'].value,"='정액시간외 계산'!X4")
+            self.assertIn("'급여 상세내역(최종)'!J46",formula['급여 지급현황']['D7'].value)
+    def test_unreviewed_result_cannot_export(self):
+        from piefsalary.excel_export import export_payroll
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'out.xlsx'
+            with self.assertRaises(ValueError):export_payroll('none.xlsx',p,{'ready':False},{})
+            self.assertFalse(p.exists())
+
+class DeliveryTests(unittest.TestCase):
+    def test_encrypted_pdf_single_recipient_and_duplicate_guard(self):
+        from piefsalary.calculation import calculate_month
+        from piefsalary.delivery import GmailSettings,make_payslip,send_one
+        class MockSMTP:
+            sent=[]
+            def __init__(self,host,port,**kwargs):self.host=host;self.port=port
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def login(self,user,password):self.user=user
+            def send_message(self,message,from_addr,to_addrs):
+                self.sent.append((message,from_addr,to_addrs));return {}
+        with tempfile.TemporaryDirectory() as tmp:
+            store=MonthCalculationTests()._store(tmp)
+            result=calculate_month(store,date(2026,11,20));employee=result['employees'][0]
+            settings=GmailSettings(store,ContactsTests.FakeProtector());settings.save('sender@example.org','abcdefghijklmnop')
+            path=Path(tmp)/'stub.pdf';make_payslip(result,employee,date(2026,11,20),'900101',path)
+            send_one(settings,'2026-11','가상직원','worker@example.org','900101',path,smtp_factory=MockSMTP)
+            msg,sender,recipients=MockSMTP.sent[0]
+            self.assertEqual(recipients,['worker@example.org']);self.assertIsNone(msg.get('Cc'));self.assertIsNone(msg.get('Bcc'))
+            self.assertEqual(msg.get_content_type(),'multipart/mixed')
+            self.assertTrue(settings.already_sent('2026-11','가상직원'))
+            stored=store.db.execute('SELECT recipient FROM delivery_log').fetchone()[0]
+            self.assertNotEqual(stored,'worker@example.org')
+            self.assertEqual(settings.history_list('2026-11')[0][1],'worker@example.org')
+            with self.assertRaises(ValueError):send_one(settings,'2026-11','가상직원','worker@example.org','900101',path,smtp_factory=MockSMTP)
+            self.assertEqual(len(MockSMTP.sent),1)
+            settings.allow_resend('2026-11','가상직원')
+            self.assertFalse(settings.already_sent('2026-11','가상직원'))
+            self.assertEqual([row[2] for row in settings.history_list('2026-11')],['resend_enabled','sent'])
+    def test_wrong_employee_or_password_never_sends(self):
+        from piefsalary.calculation import calculate_month
+        from piefsalary.delivery import GmailSettings,make_payslip,send_one
+        with tempfile.TemporaryDirectory() as tmp:
+            s=MonthCalculationTests()._store(tmp);result=calculate_month(s,date(2026,11,20));settings=GmailSettings(s,ContactsTests.FakeProtector());settings.save('sender@example.org','abcdefghijklmnop')
+            path=Path(tmp)/'stub.pdf';make_payslip(result,result['employees'][0],date(2026,11,20),'900101',path)
+            with self.assertRaises(ValueError):send_one(settings,'2026-11','다른직원','worker@example.org','900101',path)
+            with self.assertRaises(ValueError):send_one(settings,'2026-11','가상직원','worker@example.org','900102',path)
+
+class BackupTests(unittest.TestCase):
+    def test_encrypted_backup_restores_periods_and_rejects_wrong_password(self):
+        from piefsalary.backup import create_backup,restore_backup
+        with tempfile.TemporaryDirectory() as tmp:
+            s=Store(Path(tmp)/'data');s.set_period('2042-01');s.replace('payroll','demo.xlsx',[(3,['정규직','가상팀','직원'])]);s.set_pref('tax:직원',80)
+            policy=s.path/'policy.json';policy.write_text('{"excluded_names":["가상대표"],"manager_name":"가상대표"}',encoding='utf-8')
+            backup=create_backup(s,Path(tmp)/'backup.pief','long-test-password')
+            self.assertNotIn('가상팀'.encode(),backup.read_bytes())
+            s.replace('payroll','changed.xlsx',[(3,['정규직','바뀐팀','직원'])])
+            policy.write_text('changed',encoding='utf-8')
+            with self.assertRaises(ValueError):restore_backup(s,backup,'wrong-password')
+            self.assertEqual(s.rows('payroll')[0][1][1],'바뀐팀')
+            s=restore_backup(s,backup,'long-test-password',protector=ContactsTests.FakeProtector())
+            self.assertEqual(s.rows('payroll')[0][1][1],'가상팀')
+            self.assertEqual(s.get_pref('tax:직원'),80)
+            self.assertIn('가상대표',policy.read_text(encoding='utf-8'))
+
+class CalendarTests(unittest.TestCase):
+    def test_official_holiday_and_manual_override(self):
+        from piefsalary.overtime import calculate_day
+        for day in (date(2026,10,9),date(2026,7,17)):
+            row=rec(1,'09:00','13:00',kind='연장근무',day=day)
+            automatic=calculate_day([row]);self.assertEqual(automatic['break'],30);self.assertTrue(automatic['is_holiday'])
+            manual=calculate_day([row],holiday=False);self.assertEqual(manual['break'],60);self.assertFalse(manual['is_holiday'])
+    def test_unknown_year_needs_classification(self):
+        row=rec(1,'09:00','13:00',kind='연장근무',day=date(2027,1,4))
+        self.assertTrue(calculate_day([row])['blocked'])
+        self.assertFalse(calculate_day([row],holiday=False)['blocked'])
+
+class OvertimeOverridesTests(unittest.TestCase):
+    def test_manual_deduction_and_minutes_are_auditable_and_bounded(self):
+        item=rec(1,'18:00','21:00',kind='연장근무',day=date(2026,10,12))
+        result=calculate_day([item],deduction_override=30,buckets_override={'150':140})
+        self.assertEqual(result['break'],30);self.assertEqual(result['buckets'],{150:140});self.assertEqual(len(result['warnings']),2)
+        bad=calculate_day([item],deduction_override=30,buckets_override={'150':151})
+        self.assertTrue(bad['blocked']);self.assertFalse(bad['buckets'])
+
+class AccountImportTests(unittest.TestCase):
+    def test_import_only_unambiguous_single_accounts(self):
+        from openpyxl import Workbook
+        from piefsalary.contacts import ContactBook
+        with tempfile.TemporaryDirectory() as tmp:
+            s=Store(tmp);s.replace('payroll','demo.xlsx',[(3,['정규직','팀','직원A']),(4,['정규직','팀','직원B']),(5,['정규직','팀','직원C'])])
+            wb=Workbook();ws=wb.active;ws.title='붙임5. 채주별급여지급내역'
+            for row,name,bank,num in [(4,'직원A','은행A','111-222'),(5,'직원B','은행B','333-444'),(6,'직원B','은행C','555-666'),(7,'직원C','은행A','777-888')]:
+                ws.cell(row,1,name);ws.cell(row,5,bank);ws.cell(row,6,num)
+            s.template_path().parent.mkdir(parents=True,exist_ok=True);wb.save(s.template_path())
+            book=ContactBook(s,ContactsTests.FakeProtector());book.save_accounts('직원C',[{'bank':'은행A','number':'999-000','amount':None}])
+            candidates,skipped=book.template_account_candidates()
+            self.assertEqual(set(candidates),{'직원A'});self.assertEqual(skipped,['직원B'])
+            self.assertEqual(book.import_single_accounts(candidates),1)
+            self.assertEqual(book.read('직원A')['accounts'][0]['number'],'111-222')
+            self.assertEqual(book.read('직원C')['accounts'][0]['number'],'999-000')
+
+class ReimportSafetyTests(unittest.TestCase):
+    def test_reimport_discards_old_review_and_only_relevant_insurance_edits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=Store(tmp);s.set_period('2026-11',carry_payroll=False)
+            s.set_pref('day:2026-10-12:직원',{'reviewed':True})
+            s.set_pref('record:2026-10-12:직원:1',{'kind':'연장근무'})
+            self.assertTrue(s.has_relevant_adjustments('overtime'))
+            s.replace('overtime','new.xlsx',[(2,[1,'직원'])])
+            self.assertIsNone(s.get_pref('day:2026-10-12:직원'))
+            self.assertIsNone(s.get_pref('record:2026-10-12:직원:1'))
+            s.set_pref('payedit:2026-11:직원',{'건강보험':1,'고용보험':2,'소득세':3})
+            self.assertTrue(s.has_relevant_adjustments('health'))
+            s.replace('health','health.xlsx',[(2,[])])
+            self.assertEqual(s.get_pref('payedit:2026-11:직원'),{'고용보험':2,'소득세':3})
+
+class OvernightTests(unittest.TestCase):
+    def test_midnight_work_requires_explicit_premium_review(self):
+        from piefsalary.overtime import from_row
+        row=[1,'가상직원','팀','직급','2026-10-12','연장근무','22:00','02:00','09:00','01:00','4시간','1시간','3시간','2시간','','']
+        item=from_row(row);self.assertEqual(item.end,1560);self.assertEqual(item.clock_out,1500)
+        preliminary=calculate_day([item]);self.assertTrue(preliminary['blocked'])
+        result=calculate_day([item],breaks=[(1320,1380)],buckets_override={'200':120})
+        self.assertFalse(result['blocked']);self.assertEqual(result['buckets'],{200:120})
+        self.assertTrue(any('자정' in message for message in result['warnings']))
+    def test_overlapping_next_date_is_blocked(self):
+        from piefsalary.calculation import calculate_month
+        with tempfile.TemporaryDirectory() as tmp:
+            s=MonthCalculationTests()._store(tmp)
+            rows=[(2,[1,'가상직원','팀','직급','2026-10-12','연장근무','22:00','02:00','09:00','02:00','','','4시간','3시간','','']),
+                  (3,[2,'가상직원','팀','직급','2026-10-13','연장근무','01:00','03:00','01:00','03:00','','','2시간','1시간','',''])]
+            s.replace('overtime','synthetic.xlsx',rows)
+            result=calculate_month(s,date(2026,11,20))
+            self.assertTrue(any('날짜가 다른' in issue for issue in result['issues']))
+            self.assertFalse(result['ready'])
+
+class PunchDateTests(unittest.TestCase):
+    def test_explicit_dates_resolve_overnight_attendance(self):
+        from piefsalary.overtime import parse_times
+        start,end,arrive,leave=parse_times('22:00','02:00','05:55','01:00',in_next=False,out_next=True)
+        self.assertEqual((start,end,arrive,leave),(1320,1560,355,1500))
+        record=Record(1,'가상직원',date(2026,10,12),'연장근무',start,end,arrive,leave,120)
+        self.assertEqual(record.interval()[0],(1320,1500))
+        self.assertTrue(any('날짜' in msg for msg in record.interval()[1]))
+        start,end,arrive,leave=parse_times('18:00','22:00','09:00','00:30',out_next=True)
+        self.assertEqual(leave,1470)
+        self.assertEqual(Record(1,'가상직원',date(2026,10,12),'연장근무',start,end,arrive,leave,180).interval()[0],(1080,1320))
+    def test_early_checkout_is_flagged(self):
+        from piefsalary.overtime import parse_times
+        times=parse_times('18:00','22:00','09:00','00:30')
+        interval,warnings=Record(1,'가상직원',date(2026,10,12),'연장근무',*times,180).interval()
+        self.assertIsNone(interval)
+        self.assertTrue(any('날짜' in w for w in warnings))

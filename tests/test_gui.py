@@ -1,0 +1,44 @@
+import os
+from pathlib import Path
+os.environ['PIEF_POLICY_FILE']=str(Path(__file__).resolve().parent/'fake-policy.json')
+"""가상 급여만 사용하는 데스크톱 검토 화면 회귀 테스트."""
+import os
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest.mock import patch
+
+
+@unittest.skipUnless(os.name=='nt' or os.environ.get('DISPLAY'),'화면 환경이 없습니다')
+class GuiTests(unittest.TestCase):
+    def setUp(self):
+        import tkinter as tk
+        from piefsalary.app import App
+        from piefsalary.storage import Store
+        self.tmp=tempfile.TemporaryDirectory();self.env=patch.dict(os.environ,{'LOCALAPPDATA':self.tmp.name});self.env.start()
+        try:self.app=App()
+        except tk.TclError as e:
+            self.env.stop();self.tmp.cleanup();self.skipTest(str(e))
+        s=self.app.store;s.set_period('2026-11',carry_payroll=False)
+        row=[None]*32;row[:3]=['정규직','가상팀','가상직원']
+        for i,v in {9:3000000,11:160000,12:175000,13:0,14:0,16:0,17:0,18:0,24:100000,25:10000,26:130000,27:30000}.items():row[i]=v
+        s.replace('payroll','synthetic.xlsx',[(5,row)])
+        overtime=[1,'가상직원','가상팀','4급','2026-10-12','연장근무','18:00','21:00','09:00','21:00','3시간','1시간','3시간','2시간','','']
+        s.replace('overtime','synthetic.xlsx',[(2,overtime)])
+        self.app.geometry('900x620');self.app.refresh();self.app.pay_date.set('2026-11-20');self.app.refresh_calculation();self.app.update()
+    def tearDown(self):
+        self.app.destroy();self.app.store.db.close();self.env.stop();self.tmp.cleanup()
+    def test_changed_inputs_invalidate_reviewed_result(self):
+        self.assertTrue(self.app._ready_result()[0]['ready'])
+        self.app.store.set_pref('tax:가상직원',80)
+        self.assertFalse(self.app.pay_tree.get_children())
+        with self.assertRaises(ValueError):self.app._ready_result()
+        self.app.refresh_calculation();self.assertTrue(self.app._ready_result()[0]['ready'])
+        self.app.pay_date.set('2026-11-21')
+        with self.assertRaises(ValueError):self.app._ready_result()
+    def test_home_and_employee_lists_have_scroll_controls(self):
+        self.app.tabs.select(0);self.app.update()
+        canvases=[w for w in self.app.home.winfo_children() if w.winfo_class()=='Canvas']
+        self.assertEqual(len(canvases),1);self.assertLess(canvases[0].yview()[1],1)
+        self.assertTrue(self.app.staff_tree.cget('yscrollcommand'))

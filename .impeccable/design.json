@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-13T10:12:25Z",
+  "title": "Design System: 급여 업무 도구",
+  "tokens": {
+    "colors": {"canvas": "#f4f6f8", "text": "#182b36", "muted": "#536874", "table": "#ffffff"},
+    "typography": {"windowsFamily": "맑은 고딕", "titlePt": 20, "headingPt": 13, "bodyPt": 10, "tableHeadingPt": 9},
+    "spacing": {"outerX": 24, "outerY": 20, "panel": 18, "dialog": 20, "tableRow": 29}
+  },
+  "extensions": {
+    "colorMeta": {
+      "canvas": {
+        "role": "neutral",
+        "displayName": "Pale cool canvas"
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Dark blue-gray text"
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted blue-gray text"
+      },
+      "table": {
+        "role": "neutral",
+        "displayName": "White table body"
+      }
+    },
+    "typographyMeta": {
+      "title": {
+        "displayName": "App title",
+        "purpose": "Top-level application identity."
+      },
+      "heading": {
+        "displayName": "Section heading",
+        "purpose": "Introduces a task or dialog."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Labels, controls, instructions, and status."
+      },
+      "table-heading": {
+        "displayName": "Table heading",
+        "purpose": "Column labels."
+      }
+    },
+    "shadows": [],
+    "motion": [],
+    "breakpoints": []
+  },
+  "components": [],
+  "narrative": {
+    "overview": "A restrained, Korean-language Tk desktop workspace. Text and tables carry the payroll review workflow; native themed controls provide interaction.",
+    "keyCharacteristics": [
+      "Six horizontal task tabs",
+      "White, vertically scrollable tables",
+      "Persistent muted status line",
+      "Platform-themed controls and dialogs"
+    ],
+    "rules": [],
+    "dos": [
+      "Do keep task labels, instructions, and review states explicit in Korean.",
+      "Do preserve the compact hierarchy, table-first workflow, and text-based status cues.",
+      "Do account for host font metrics, theme behavior, window resizing, and scroll access when extending a screen."
+    ],
+    "donts": [
+      "Don't assume custom accent colors, animations, shadows, or responsive breakpoints exist in the current implementation."
+    ]
+  }
+}
