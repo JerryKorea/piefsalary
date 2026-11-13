@@ -18,6 +18,21 @@ jobs:
       - name: Run synthetic tests and build installer
         shell: cmd
         run: build-windows.bat
+      - name: Install and start packaged application
+        shell: pwsh
+        run: |
+          Copy-Item tests/fake-policy.json installer-output/payroll-policy.json
+          $setup = Start-Process -FilePath installer-output/PIEFSalary-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs/PIEFSalary/PIEFSalary.exe'
+          $policy = Join-Path $env:LOCALAPPDATA 'PIEFSalary/policy.json'
+          if (!(Test-Path $exe) -or !(Test-Path $policy)) { throw 'Installed application or local policy missing' }
+          Remove-Item Env:PIEF_POLICY_FILE -ErrorAction SilentlyContinue
+          $app = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 8
+          $app.Refresh()
+          if ($app.HasExited) { throw "Installed application exited with $($app.ExitCode)" }
+          Stop-Process -Id $app.Id -Force
       - uses: actions/upload-artifact@v4
         with:
           name: pief-windows-installer

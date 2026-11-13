@@ -16,6 +16,9 @@ SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\{#AppExe}
 
+[Languages]
+Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
+
 [Tasks]
 Name: "desktopicon"; Description: "바탕화면에 바로가기 만들기"; GroupDescription: "바로가기"; Flags: unchecked
 

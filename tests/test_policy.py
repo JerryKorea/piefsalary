@@ -12,3 +12,12 @@ class PolicyTests(unittest.TestCase):
             env=os.environ.copy();env['PIEF_POLICY_FILE']=str(Path(tmp)/'missing.json')
             source='from piefsalary.policy import POLICY; assert not POLICY["configured"]; assert not POLICY["excluded_names"]'
             subprocess.run([sys.executable,'-c',source],env=env,check=True,capture_output=True)
+
+@unittest.skipUnless(os.name=='nt','Windows DPAPI 검증')
+class WindowsProtectionTests(unittest.TestCase):
+    def test_dpapi_roundtrip(self):
+        from piefsalary.contacts import WindowsProtector
+        protector=WindowsProtector();plain='가상 정보 010203'.encode('utf-8')
+        cipher=protector.protect(plain)
+        self.assertNotIn(plain,cipher)
+        self.assertEqual(protector.unprotect(cipher),plain)
