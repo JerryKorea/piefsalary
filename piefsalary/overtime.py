@@ -79,9 +79,7 @@ class Record:
 
 
 def break_minutes(kind, gross):
-    if kind == '휴일근무':
-        return (gross // 240) * 30
-    return min(60, gross)
+    return (gross // 240) * 30
 
 
 def calculate_day(records, *, holiday=None, breaks=None, include_zero=False, deduction_override=None, buckets_override=None):
@@ -140,8 +138,19 @@ def calculate_day(records, *, holiday=None, breaks=None, include_zero=False, ded
         else:
             deduction=deduction_override
             warnings.append('담당자가 공제시간을 직접 수정')
-    # Exact break placement matters whenever night premiums or the holiday 8-hour
-    # threshold are involved. Do not invent the time actually spent on break.
+    # Adjacent applications form one continuous period. Gaps have unknown
+    # meaning, so do not infer when the employee actually took a break.
+    automatic_breaks = []
+    contiguous = bool(intervals) and all(intervals[i][0] == intervals[i-1][1] for i in range(1, len(intervals)))
+    if contiguous and deduction == break_minutes('', gross):
+        start = intervals[0][0]
+        automatic_breaks = [(start + n*240 - 30, start + n*240) for n in range(1, gross//240 + 1)]
+    elif breaks is None and deduction and len(intervals)>1 and not contiguous:
+        blocked.append('시간외근무 구간 사이에 빈 시간이 있습니다. 실제 휴게시간을 직접 확인하세요.')
+    if breaks is None and automatic_breaks:
+        breaks = automatic_breaks
+    # Exact placement matters at a premium boundary when a nonstandard
+    # deduction is entered by the payroll administrator.
     potential_night = any(a < 360 or b > 1320 for a,b in intervals)
     placement_required = deduction > 0 and (potential_night or (is_holiday and gross-deduction > 480))
     active = {i for a,b in intervals for i in range(a,b)}
@@ -180,7 +189,7 @@ def calculate_day(records, *, holiday=None, breaks=None, include_zero=False, ded
                 warnings.append('담당자가 가산율별 인정시간을 직접 수정')
             except (ValueError,TypeError,AttributeError):
                 buckets=defaultdict(int);blocked.append('직접 입력한 인정시간이 공제 후 근무시간을 넘거나 형식이 올바르지 않습니다.')
-    return {'gross': gross, 'break': deduction, 'buckets': dict(buckets),
+    return {'gross': gross, 'break': deduction, 'break_intervals': breaks or [], 'buckets': dict(buckets),
             'warnings': warnings, 'blocked': blocked, 'is_holiday':is_holiday}
 
 

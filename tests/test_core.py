@@ -30,10 +30,28 @@ class OvertimeTests(unittest.TestCase):
     def test_split_application_daily(self):
         result=calculate_day([rec(1,'10:00','12:00'),rec(2,'12:00','21:00')],breaks=[(12*60,13*60)])
         self.assertEqual(result['buckets'],{150:480,200:120})
-    def test_weekday_one_deduction_night_needs_placement(self):
+    def test_weekday_automatic_break_and_night_rate(self):
         rows=[rec(1,'18:00','22:00',kind='연장근무',day=date(2026,10,12)),rec(2,'22:00','23:54',kind='연장근무',day=date(2026,10,12))]
+        result=calculate_day(rows)
+        self.assertFalse(result['blocked'])
+        self.assertEqual(result['break_intervals'],[(21*60+30,22*60)])
+        self.assertEqual(result['buckets'],{150:210,200:114})
+        self.assertEqual(calculate_day(rows,breaks=[(18*60,18*60+30)])['buckets'],{150:210,200:114})
+    def test_break_thresholds_apply_to_weekdays_and_holidays(self):
+        for kind,day in [('연장근무',date(2026,10,12)),('휴일근무',date(2026,10,17))]:
+            for end,deduction in [('12:59',0),('13:00',30),('17:00',60),('21:00',90)]:
+                result=calculate_day([rec(1,'09:00',end,kind=kind,day=day)])
+                self.assertEqual(result['break'],deduction)
+                self.assertFalse(result['blocked'])
+                self.assertEqual(sum(result['buckets'].values()),result['gross']-deduction)
+    def test_gapped_intervals_require_manual_break_placement(self):
+        rows=[rec(1,'09:00','11:00'),rec(2,'12:00','15:00')]
         self.assertTrue(calculate_day(rows)['blocked'])
-        self.assertEqual(calculate_day(rows,breaks=[(18*60,19*60)])['buckets'],{150:180,200:114})
+        self.assertFalse(calculate_day(rows,breaks=[(12*60,12*60+30)])['blocked'])
+    def test_break_overlaps_night_boundary(self):
+        result=calculate_day([rec(1,'18:15','22:15',kind='연장근무',day=date(2026,10,12))])
+        self.assertEqual(result['break_intervals'],[(21*60+45,22*60+15)])
+        self.assertEqual(result['buckets'],{150:210})
     def test_overlap_does_not_double_count(self):
         self.assertTrue(calculate_day([rec(1,'09:00','12:00'),rec(2,'11:00','13:00')])['blocked'])
     def test_missing_punch_and_exclusion(self):
@@ -219,7 +237,7 @@ class MonthCalculationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             s=self._store(tmp,stack);result=calculate_month(s,date(2026,11,20));self.assertTrue(result['ready'],result)
             r=result['employees'][0]
-            self.assertEqual(r['buckets'],{150:120})
+            self.assertEqual(r['buckets'],{150:180})
             self.assertEqual(r['deductions']['국민연금'],130000)
             self.assertEqual(r['gross']-r['deduct'],r['net'])
             self.assertEqual(r['gross'],result['gross'])
@@ -360,7 +378,7 @@ class CalendarTests(unittest.TestCase):
         for day in (date(2026,10,9),date(2026,7,17)):
             row=rec(1,'09:00','13:00',kind='연장근무',day=day)
             automatic=calculate_day([row]);self.assertEqual(automatic['break'],30);self.assertTrue(automatic['is_holiday'])
-            manual=calculate_day([row],holiday=False);self.assertEqual(manual['break'],60);self.assertFalse(manual['is_holiday'])
+            manual=calculate_day([row],holiday=False);self.assertEqual(manual['break'],30);self.assertFalse(manual['is_holiday'])
     def test_unknown_year_needs_classification(self):
         row=rec(1,'09:00','13:00',kind='연장근무',day=date(2027,1,4))
         self.assertTrue(calculate_day([row])['blocked'])
@@ -412,7 +430,7 @@ class OvernightTests(unittest.TestCase):
         row=[1,'가상직원','팀','직급','2026-10-12','연장근무','22:00','02:00','09:00','01:00','4시간','1시간','3시간','2시간','','']
         item=from_row(row);self.assertEqual(item.end,1560);self.assertEqual(item.clock_out,1500)
         preliminary=calculate_day([item]);self.assertTrue(preliminary['blocked'])
-        result=calculate_day([item],breaks=[(1320,1380)],buckets_override={'200':120})
+        result=calculate_day([item],breaks=[(1320,1380)],deduction_override=60,buckets_override={'200':120})
         self.assertFalse(result['blocked']);self.assertEqual(result['buckets'],{200:120})
         self.assertTrue(any('자정' in message for message in result['warnings']))
     def test_overlapping_next_date_is_blocked(self):
