@@ -31,8 +31,10 @@ class GuiTests(unittest.TestCase):
         self.app.destroy();self.app.store.db.close();self.env.stop();self.tmp.cleanup()
     def test_changed_inputs_invalidate_reviewed_result(self):
         self.assertTrue(self.app._ready_result()[0]['ready'])
+        self.assertTrue(all(tree.get_children() for tree in self.app.component_trees))
         self.app.store.set_pref('tax:가상직원',80)
         self.assertFalse(self.app.pay_tree.get_children())
+        self.assertTrue(all(not tree.get_children() for tree in self.app.component_trees))
         with self.assertRaises(ValueError):self.app._ready_result()
         self.app.refresh_calculation();self.assertTrue(self.app._ready_result()[0]['ready'])
         self.app.pay_date.set('2026-11-21')
@@ -62,6 +64,14 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(len(trees),1)
         self.assertEqual(list(trees[0].get_children()),['2026-10-12|가상직원',day])
         win.destroy()
+
+    def test_review_filter_shows_only_needing_attention(self):
+        self.app.refresh_review()
+        self.assertIn('정상',self.app.tree.item('2026-10-12|가상직원','values')[-1])
+        self.app.review_filter.set('확인 필요');self.app.refresh_review()
+        self.assertFalse(self.app.tree.get_children())
+        self.app.review_filter.set('전체');self.app.refresh_review()
+        self.assertEqual(len(self.app.tree.get_children()),1)
 
     def test_bundled_noto_font_is_used_for_interface(self):
         import tkinter.font as font

@@ -140,18 +140,19 @@ def calculate_day(records, *, holiday=None, breaks=None, include_zero=False, ded
         else:
             deduction=deduction_override
             warnings.append('담당자가 공제시간을 직접 수정')
-    # Adjacent applications form one continuous period. Gaps have unknown
-    # meaning, so do not infer when the employee actually took a break.
+    # Apply the administrative rule to the ordered eligible minutes for the
+    # whole employee/day, even when applications are separated by gaps.
     automatic_breaks = []
-    contiguous = bool(intervals) and all(intervals[i][0] == intervals[i-1][1] for i in range(1, len(intervals)))
-    if contiguous and deduction == break_minutes(kind, gross):
-        start = intervals[0][0]
+    if intervals and deduction == break_minutes(kind, gross):
+        eligible = [t for a,b in intervals for t in range(a,b)]
         base = min(60, gross) if not is_holiday else 0
-        if base:
-            automatic_breaks.append((start, start + base))
-        automatic_breaks.extend((start + base + n*240 - 30, start + base + n*240) for n in range(1, (gross-base)//240 + 1))
-    elif breaks is None and deduction and len(intervals)>1 and not contiguous:
-        blocked.append('시간외근무 구간 사이에 빈 시간이 있습니다. 실제 휴게시간을 직접 확인하세요.')
+        rest = eligible[:base]
+        for n in range(1,(gross-base)//240+1):
+            rest.extend(eligible[base+n*240-30:base+n*240])
+        for t in rest:
+            if automatic_breaks and automatic_breaks[-1][1]==t:
+                automatic_breaks[-1]=(automatic_breaks[-1][0],t+1)
+            else:automatic_breaks.append((t,t+1))
     if breaks is None and automatic_breaks:
         breaks = automatic_breaks
     # Exact placement matters at a premium boundary when a nonstandard

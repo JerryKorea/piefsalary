@@ -16,6 +16,15 @@ PAY_FIELDS=[('기본급',9),('정액급식비',11),('직급보조비',12),('특�
 INS_FIELDS=[('건강보험',24),('장기요양보험',25),('국민연금',26),('고용보험',27)]
 
 
+def component_totals(result):
+    """월별 직원별 결과의 모든 지급·공제 항목을 합산한다."""
+    earnings=defaultdict(int);deductions=defaultdict(int)
+    for employee in result['employees']:
+        for label,value in employee['earnings'].items():earnings[label]+=value
+        for label,value in employee['deductions'].items():deductions[label]+=value
+    return dict(earnings),dict(deductions)
+
+
 def amount(value,label,issues,*,required=False):
     if value is None or value=='':
         if required:issues.append(f'{label} 금액이 없습니다.')

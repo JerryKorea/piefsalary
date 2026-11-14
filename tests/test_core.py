@@ -60,9 +60,12 @@ class OvertimeTests(unittest.TestCase):
                 self.assertEqual(result['break'],deduction)
                 self.assertFalse(result['blocked'])
                 self.assertEqual(sum(result['buckets'].values()),result['gross']-deduction)
-    def test_gapped_intervals_require_manual_break_placement(self):
+    def test_gapped_intervals_automatically_allocate_daily_break(self):
         rows=[rec(1,'09:00','11:00'),rec(2,'12:00','15:00')]
-        self.assertTrue(calculate_day(rows)['blocked'])
+        result=calculate_day(rows)
+        self.assertFalse(result['blocked'])
+        self.assertEqual(result['break_intervals'],[(13*60+30,14*60)])
+        self.assertEqual(sum(result['buckets'].values()),270)
         self.assertFalse(calculate_day(rows,breaks=[(12*60,12*60+30)])['blocked'])
     def test_break_overlaps_night_boundary(self):
         result=calculate_day([rec(1,'17:15','22:15',kind='연장근무',day=date(2026,10,12))])
@@ -249,7 +252,7 @@ class MonthCalculationTests(unittest.TestCase):
         s.replace('overtime','synthetic.xlsx',[(2,ot)])
         return s
     def test_calculate_and_retain_existing_insurance(self):
-        from piefsalary.calculation import calculate_month
+        from piefsalary.calculation import calculate_month,component_totals
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             s=self._store(tmp,stack);result=calculate_month(s,date(2026,11,20));self.assertTrue(result['ready'],result)
             r=result['employees'][0]
@@ -257,6 +260,11 @@ class MonthCalculationTests(unittest.TestCase):
             self.assertEqual(r['deductions']['국민연금'],130000)
             self.assertEqual(r['gross']-r['deduct'],r['net'])
             self.assertEqual(r['gross'],result['gross'])
+            earned,deducted=component_totals(result)
+            self.assertEqual(sum(earned.values()),result['gross'])
+            self.assertEqual(sum(deducted.values()),result['deduct'])
+            self.assertIn('시간외근무수당',earned)
+            self.assertIn('소득세',deducted)
     def test_blocks_unreviewed_warning_and_special_meal(self):
         from piefsalary.calculation import calculate_month
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
