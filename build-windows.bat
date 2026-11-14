@@ -4,6 +4,8 @@ cd /d "%~dp0"
 python -m venv .venv
 if errorlevel 1 goto failed
 call .venv\Scripts\activate.bat
+python -c "import os,json; from pathlib import Path; Path('piefsalary/data/build.json').write_text(json.dumps({'run_number':int(os.environ.get('GITHUB_RUN_NUMBER','0')),'sha':os.environ.get('GITHUB_SHA','')}),encoding='utf-8')"
+if errorlevel 1 goto failed
 python -m pip install -r requirements-build.txt
 if errorlevel 1 goto failed
 python -m unittest discover -s tests -q

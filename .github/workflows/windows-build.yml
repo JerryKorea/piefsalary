@@ -33,9 +33,24 @@ jobs:
           $app.Refresh()
           if ($app.HasExited) { throw "Installed application exited with $($app.ExitCode)" }
           Stop-Process -Id $app.Id -Force
+      - name: Verify update installer preserves local data
+        shell: pwsh
+        run: |
+          .venv/Scripts/python.exe -c "from piefsalary.update import UPDATER_SCRIPT; from pathlib import Path; Path('update-smoke.ps1').write_text(UPDATER_SCRIPT, encoding='utf-8-sig')"
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs/PIEFSalary/PIEFSalary.exe'
+          $policy = Join-Path $env:LOCALAPPDATA 'PIEFSalary/policy.json'
+          $sentinel = Join-Path $env:LOCALAPPDATA 'PIEFSalary/update-test-data.txt'
+          Set-Content -LiteralPath $sentinel -Value 'local data preserved'
+          $p = Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',"`"$pwd/update-smoke.ps1`"",'-ParentPid','99999999','-Setup',"`"$pwd/installer-output/PIEFSalary-Setup.exe`"",'-AppExe',"`"$exe`"",'-Backup',"`"$pwd/previous-app`"",'-NoDialog' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Update exited with $($p.ExitCode)" }
+          if (!(Test-Path $policy) -or (Get-Content -Raw $sentinel).Trim() -ne 'local data preserved') { throw 'Local policy or data was not preserved' }
+          Start-Sleep -Seconds 8
+          $app = Get-Process -Name PIEFSalary -ErrorAction SilentlyContinue
+          if (!$app) { throw 'Updated application did not start' }
+          $app | Stop-Process -Force
       - uses: actions/upload-artifact@v4
         with:
           name: pief-windows-installer
           path: installer-output/PIEFSalary-Setup.exe
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 90

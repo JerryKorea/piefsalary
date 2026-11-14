@@ -9,3 +9,4 @@ dist/
 installer-output/
 
 payroll-policy.local.json
+piefsalary/data/build.json

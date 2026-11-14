@@ -6,6 +6,8 @@ import tempfile
 import os
 import ctypes
 import tkinter.font as tkfont
+import queue
+import threading
 from pathlib import Path
 from collections import Counter
 from datetime import date
@@ -19,6 +21,7 @@ from .excel_export import export_payroll
 from .delivery import GmailSettings,make_payslip,send_one
 from .backup import create_backup,restore_backup
 from .calendar_kr import override_from_config, holiday_name
+from .update import UpdateSettings, GithubUpdates, current_build, launch_installer
 
 LABELS={'payroll':'급여 기본값','overtime':'시간외근무','health':'건강·장기요양보험','pension':'국민연금','employment':'고용보험'}
 
@@ -51,6 +54,7 @@ class App(tk.Tk):
         self.store=Store(); self.contacts=ContactBook(self.store);self.gmail=GmailSettings(self.store); self.groups={}; self.parse_errors=[];self.calculation=None;self.calculation_date=None
         self.configure(bg=CANVAS)
         self.create_style(); self.build();self.store.on_change=self.invalidate_calculation;self.refresh()
+        self.after(3000,self.auto_check_updates)
 
     def create_style(self):
         s=ttk.Style(self)
@@ -94,6 +98,7 @@ class App(tk.Tk):
         ttk.Label(identity,text='급여 업무 도구',style='Title.TLabel').pack(anchor='w')
         ttk.Label(identity,text='자료 등록과 시간외 검토 · 저장된 내용은 이 PC에서 다시 불러옵니다',style='HeaderMuted.TLabel').pack(anchor='w',pady=(3,0))
         self.header_period=ttk.Label(header,text='',style='Period.TLabel');self.header_period.pack(side='right',anchor='s',pady=(0,3))
+        ttk.Button(header,text='업데이트 확인',command=self.check_updates).pack(side='right',padx=(0,12))
         self.tabs=ttk.Notebook(wrap);self.tabs.pack(fill='both',expand=True)
         self.home=ttk.Frame(self.tabs,padding=18);self.review=ttk.Frame(self.tabs,padding=18);self.insurance=ttk.Frame(self.tabs,padding=18);self.staff=ttk.Frame(self.tabs,padding=18);self.recipients=ttk.Frame(self.tabs,padding=18);self.summary=ttk.Frame(self.tabs,padding=18)
         self.tabs.add(self.home,text='자료 등록');self.tabs.add(self.review,text='시간외 검토');self.tabs.add(self.insurance,text='보험 대조');self.tabs.add(self.staff,text='직원 설정');self.tabs.add(self.summary,text='급여 계산');self.tabs.add(self.recipients,text='명세서 수신자')
@@ -129,6 +134,65 @@ class App(tk.Tk):
         backup=ttk.Frame(panel);backup.pack(fill='x',pady=(12,0))
         ttk.Button(backup,text='암호화 백업 만들기',command=self.backup_data).pack(side='left')
         ttk.Button(backup,text='백업에서 복원',command=self.restore_data).pack(side='left',padx=8)
+        ttk.Button(backup,text='업데이트 연결 설정',command=self.configure_updates).pack(side='left')
+
+    def configure_updates(self):
+        settings=UpdateSettings(self.store)
+        token=simpledialog.askstring('업데이트 연결 설정','GitHub의 읽기 전용 접근 토큰을 입력하세요.\n이 저장소의 Actions 읽기 권한이 필요합니다.\n토큰은 이 Windows 사용자 계정에 암호화해 저장됩니다.\n\n연결을 삭제하려면 빈칸으로 저장하세요.',show='*',parent=self)
+        if token is None:return
+        try:
+            if token.strip():settings.save(token);messagebox.showinfo('설정 완료','업데이트 연결을 저장했습니다.',parent=self)
+            else:settings.clear();messagebox.showinfo('설정 완료','업데이트 연결을 삭제했습니다.',parent=self)
+        except Exception as e:messagebox.showerror('설정 확인',str(e),parent=self)
+
+    def auto_check_updates(self):
+        if os.name!='nt' or not getattr(__import__('sys'),'frozen',False):return
+        try:
+            if UpdateSettings(self.store).read():self.check_updates(quiet=True)
+        except Exception:pass
+
+    def _update_worker(self,work,done):
+        if getattr(self,'_updating',False):return
+        self._updating=True;result=queue.Queue()
+        def run():
+            try:result.put((True,work()))
+            except ValueError as e:result.put((False,str(e)))
+            except Exception:result.put((False,'업데이트 작업에 실패했습니다. 네트워크와 연결 설정을 확인하세요.'))
+        def poll():
+            try:ok,value=result.get_nowait()
+            except queue.Empty:self.after(150,poll);return
+            self._updating=False;done(ok,value)
+        threading.Thread(target=run,daemon=True).start();self.after(150,poll)
+
+    def check_updates(self,quiet=False):
+        if os.name!='nt' or not getattr(__import__('sys'),'frozen',False):
+            if not quiet:messagebox.showinfo('업데이트 확인','설치된 Windows 프로그램에서 사용할 수 있습니다.',parent=self)
+            return
+        try:token=UpdateSettings(self.store).read()
+        except Exception:
+            if not quiet:messagebox.showerror('업데이트 확인','업데이트 연결을 읽지 못했습니다. 연결 설정을 다시 입력하세요.',parent=self)
+            return
+        if not token:
+            if not quiet:messagebox.showinfo('업데이트 확인','자료 등록 화면에서 업데이트 연결 설정을 먼저 완료하세요.',parent=self)
+            return
+        if not quiet:self.status.set('업데이트를 확인하고 있습니다…')
+        def checked(ok,value):
+            if not quiet:self.status.set('업데이트 확인을 마쳤습니다.')
+            if not ok:
+                if not quiet:messagebox.showerror('업데이트 확인',value,parent=self)
+                return
+            if value is None or value['run_number']<=current_build():
+                if not quiet:messagebox.showinfo('업데이트 확인','현재 사용 가능한 새 버전이 없습니다.',parent=self)
+                return
+            if not messagebox.askyesno('업데이트','새 버전이 있습니다. 지금 내려받아 설치할까요?\n진행 중인 입력을 저장한 뒤 프로그램이 종료되고 다시 실행됩니다.',parent=self):return
+            self.status.set('업데이트를 내려받고 확인하고 있습니다…')
+            def downloaded(ok,path):
+                if not ok:self.status.set('업데이트에 실패했습니다.');messagebox.showerror('업데이트 실패',path,parent=self);return
+                try:
+                    launch_installer(path);self.store.db.close();self.destroy()
+                except Exception as e:messagebox.showerror('업데이트 실패',str(e),parent=self)
+            self._update_worker(lambda:GithubUpdates(token).download(value,tempfile.mkdtemp(prefix='pief-download-')),downloaded)
+        self._update_worker(lambda:GithubUpdates(token).latest(),checked)
 
     def backup_data(self):
         path=filedialog.asksaveasfilename(title='암호화 백업 저장',defaultextension='.pief',initialfile=f'급여자료_{date.today().isoformat()}.pief',filetypes=[('급여자료 백업','*.pief')])
