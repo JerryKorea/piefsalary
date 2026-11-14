@@ -80,7 +80,7 @@ class Record:
 
 def break_minutes(kind, gross):
     base = min(60, gross) if kind != '휴일근무' else 0
-    return base + (gross // 240) * 30
+    return base + ((gross - base) // 240) * 30
 
 
 def calculate_day(records, *, holiday=None, breaks=None, include_zero=False, deduction_override=None, buckets_override=None):
@@ -146,9 +146,10 @@ def calculate_day(records, *, holiday=None, breaks=None, include_zero=False, ded
     contiguous = bool(intervals) and all(intervals[i][0] == intervals[i-1][1] for i in range(1, len(intervals)))
     if contiguous and deduction == break_minutes(kind, gross):
         start = intervals[0][0]
-        if not is_holiday and gross:
-            automatic_breaks.append((start, start + min(60, gross)))
-        automatic_breaks.extend((start + n*240 - 30, start + n*240) for n in range(1, gross//240 + 1))
+        base = min(60, gross) if not is_holiday else 0
+        if base:
+            automatic_breaks.append((start, start + base))
+        automatic_breaks.extend((start + base + n*240 - 30, start + base + n*240) for n in range(1, (gross-base)//240 + 1))
     elif breaks is None and deduction and len(intervals)>1 and not contiguous:
         blocked.append('시간외근무 구간 사이에 빈 시간이 있습니다. 실제 휴게시간을 직접 확인하세요.')
     if breaks is None and automatic_breaks:
