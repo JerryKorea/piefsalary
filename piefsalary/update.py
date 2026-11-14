@@ -59,7 +59,9 @@ class GithubUpdates:
         req=urllib.request.Request(url,headers={'Authorization':'Bearer '+self.token,'Accept':accept,'User-Agent':'PIEFSalary-Updater','X-GitHub-Api-Version':'2022-11-28'})
         try:return self.opener.open(req,timeout=20)
         except urllib.error.HTTPError as e:
-            if e.code in (401,403,404):raise ValueError('업데이트 접근이 거부되었습니다. GitHub 토큰과 저장소 권한을 확인하세요.') from None
+            if e.code==401:raise ValueError('GitHub 토큰이 유효하지 않거나 만료됐습니다. 새 토큰을 등록하세요.') from None
+            if e.code==403:raise ValueError('GitHub가 접근을 거부했습니다. 저장소 접근 권한과 토큰의 Actions 읽기 권한을 확인하세요.') from None
+            if e.code==404:raise ValueError('업데이트 저장소 또는 파일을 찾을 수 없습니다. 토큰의 저장소 선택과 Actions 읽기 권한을 확인하세요.') from None
             raise ValueError(f'업데이트 서버 오류 ({e.code})') from None
         except urllib.error.URLError:raise ValueError('업데이트 서버에 연결할 수 없습니다. 인터넷 연결을 확인하세요.') from None
     def _json(self,url):
@@ -67,9 +69,12 @@ class GithubUpdates:
             return json.loads(response.read(2*1024*1024))
     def latest(self):
         query=urllib.parse.urlencode({'branch':BRANCH,'status':'success','per_page':20})
-        data=self._json(API+'/actions/workflows/windows-build.yml/runs?'+query)
+        # The workflow may exist only on the build branch, not the default
+        # branch. Listing repository runs avoids workflow-name resolution via
+        # the default branch while still selecting only our installer workflow.
+        data=self._json(API+'/actions/runs?'+query)
         for run in data.get('workflow_runs',[]):
-            if run.get('head_branch')!=BRANCH or run.get('conclusion')!='success' or run.get('event') not in ('push','workflow_dispatch'):continue
+            if run.get('path')!='.github/workflows/windows-build.yml' or run.get('head_branch')!=BRANCH or run.get('conclusion')!='success' or run.get('event') not in ('push','workflow_dispatch'):continue
             run_id=int(run['id']);number=int(run['run_number'])
             items=self._json(f'{API}/actions/runs/{run_id}/artifacts').get('artifacts',[])
             for item in items:

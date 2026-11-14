@@ -33,10 +33,11 @@ class UpdateTests(unittest.TestCase):
             settings.clear();self.assertIsNone(settings.read())
     def test_latest_and_verified_download(self):
         data=archive();digest=hashlib.sha256(data).hexdigest()
-        runs={'workflow_runs':[{'id':12,'run_number':8,'head_branch':'codex/pief-windows-build-20261113','head_sha':'abc','conclusion':'success','event':'push'}]}
+        runs={'workflow_runs':[{'id':11,'path':'.github/workflows/other.yml','run_number':9,'head_branch':'codex/pief-windows-build-20261113','conclusion':'success','event':'push'},{'id':12,'path':'.github/workflows/windows-build.yml','run_number':8,'head_branch':'codex/pief-windows-build-20261113','head_sha':'abc','conclusion':'success','event':'push'}]}
         arts={'artifacts':[{'id':30,'name':'pief-windows-installer','expired':False,'digest':'sha256:'+digest}]}
         op=Opener([json.dumps(runs).encode(),json.dumps(arts).encode(),data]);client=GithubUpdates('test',op)
         release=client.latest();self.assertEqual(release['run_number'],8)
+        self.assertIn('/actions/runs?',op.requests[0].full_url)
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(client.download(release,tmp).read_bytes(),b'MZtest')
     def test_rejects_modified_or_unsafe_archive(self):
