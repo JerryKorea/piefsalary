@@ -679,15 +679,15 @@ class App(tk.Tk):
         self.tree.delete(*self.tree.get_children());self.groups,self.parse_errors=overtime_records(self.store)
         for key,records in sorted(self.groups.items()):
             cfg=self.store.get_pref('day:'+key[0]+':'+key[1],{})
+            d=date.fromisoformat(key[0]);special=d.weekday()>=5 or bool(holiday_name(d))
+            label=key[0]+' ('+'월화수목금토일'[d.weekday()]+')'+(' · '+holiday_name(d) if holiday_name(d) else '')
             try:
                 breaks=[(minute(a),minute(b,end=True)) for a,b in cfg.get('breaks',[])] if cfg.get('breaks') else None
                 result=calculate_day(records,holiday=override_from_config(cfg),breaks=breaks,include_zero=cfg.get('include_zero',False),deduction_override=cfg.get('deduction_override'),buckets_override=cfg.get('buckets_override'))
                 state=' / '.join(result['blocked'] or result['warnings']) or '검토 필요'
                 t=' · '.join(f'{x}% {n}분' for x,n in sorted(result['buckets'].items())) or '—'
-                d=date.fromisoformat(key[0]);special=d.weekday()>=5 or bool(holiday_name(d))
-                label=key[0]+' ('+'월화수목금토일'[d.weekday()]+')'+(' · '+holiday_name(d) if holiday_name(d) else '')
                 self.tree.insert('', 'end',iid=key[0]+'|'+key[1],values=(label,key[1],f"{result['gross']}분",f"{result['break']}분",t,state),tags=('holiday',) if special else ())
-            except Exception as e:self.tree.insert('', 'end',iid=key[0]+'|'+key[1],values=(key[0],key[1],'—','—','—',f'확인 필요: {e}'))
+            except Exception as e:self.tree.insert('', 'end',iid=key[0]+'|'+key[1],values=(label,key[1],'—','—','—',f'확인 필요: {e}'),tags=('holiday',) if special else ())
         if self.parse_errors:self.status.set(f'시간외 자료 {len(self.parse_errors)}건을 읽지 못했습니다. 원본을 확인하세요. 첫 오류: {self.parse_errors[0]}')
 
     def employee_review(self):
