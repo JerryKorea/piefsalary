@@ -34,6 +34,9 @@ INK = '#172c35'
 MUTED = '#526873'
 ACCENT = '#14685b'
 
+def premium_label(rate):
+    return f'+{rate-100}%'
+
 def review_record_times(records):
     """신청이 여러 건이면 각 시각에 같은 신청 번호를 표시한다."""
     ordered=sorted(records,key=lambda record:(record.start,record.number))
@@ -322,7 +325,8 @@ class App(tk.Tk):
         box=ttk.Frame(self.review);box.pack(fill='both',expand=True)
         self.tree=ttk.Treeview(box,columns=('day','name','start','end','clock_in','clock_out','gross','break','accepted','time','state'),show='headings',selectmode='browse')
         for c,t,w in [('day','근무일',170),('name','직원',100),('start','신청 시작',120),('end','신청 종료',120),('clock_in','출근',120),('clock_out','퇴근',120),('gross','인정 전',80),('break','자동 공제',85),('accepted','인정시간',85),('time','가산율별 인정시간',190),('state','검토 상태',260)]:
-            self.tree.heading(c,text=t);self.tree.column(c,width=w,stretch=False,anchor='w')
+            align='w' if c=='state' else 'center'
+            self.tree.heading(c,text=t,anchor=align);self.tree.column(c,width=w,stretch=False,anchor=align)
         bar=ttk.Scrollbar(box,orient='vertical',command=self.tree.yview)
         horizontal=ttk.Scrollbar(box,orient='horizontal',command=self.tree.xview)
         self.tree.configure(yscrollcommand=bar.set,xscrollcommand=horizontal.set)
@@ -847,7 +851,7 @@ class App(tk.Tk):
                 pending=bool(result['blocked'] or (result['warnings'] and not cfg.get('reviewed',False)))
                 state=('확인 필요 · '+' / '.join(result['blocked'] or result['warnings'])) if pending else ('확인 완료' if result['warnings'] else '정상')
                 if key[1] in EXCLUDED:pending=False;state='수당 지급 제외'
-                t=' · '.join(f'{x}% {n}분' for x,n in sorted(result['buckets'].items())) or '—'
+                t=' · '.join(f'{premium_label(x)} {n}분' for x,n in sorted(result['buckets'].items())) or '—'
                 accepted='미확정' if result['blocked'] else f"{sum(result['buckets'].values())}분"
                 values=(label,key[1],*times,f"{result['gross']}분",f"{result['break']}분",accepted,t,state)
             except Exception as e:pending=True;values=(label,key[1],*times,'—','—','미확정','—',f'확인 필요: {e}')
@@ -878,7 +882,8 @@ class App(tk.Tk):
         columns=('day','start','end','clock_in','clock_out','gross','break','accepted','time','state')
         tree=ttk.Treeview(box,columns=columns,show='headings',selectmode='browse')
         for c,t,w in [('day','근무일',170),('start','신청 시작',120),('end','신청 종료',120),('clock_in','출근',120),('clock_out','퇴근',120),('gross','인정 전',80),('break','자동 공제',85),('accepted','인정시간',85),('time','가산율별 인정시간',190),('state','검토 상태',260)]:
-            tree.heading(c,text=t);tree.column(c,width=w,stretch=False,anchor='w')
+            align='w' if c=='state' else 'center'
+            tree.heading(c,text=t,anchor=align);tree.column(c,width=w,stretch=False,anchor=align)
         tree.tag_configure('holiday',foreground='#b42318')
         bar=ttk.Scrollbar(box,orient='vertical',command=tree.yview)
         horizontal=ttk.Scrollbar(box,orient='horizontal',command=tree.xview)
@@ -968,12 +973,12 @@ class App(tk.Tk):
         ttk.Label(overrides,text='공제분 직접 수정').grid(row=0,column=0,sticky='w',padx=(0,8))
         deduct=tk.StringVar(value=str(cfg['deduction_override']) if cfg.get('deduction_override') is not None else '')
         ttk.Entry(overrides,textvariable=deduct,width=8).grid(row=0,column=1,sticky='w')
-        ttk.Label(overrides,text='인정분 직접 수정 (비우면 자동)').grid(row=1,column=0,columnspan=2,sticky='w',pady=(8,2))
+        ttk.Label(overrides,text='인정분 직접 수정 (비우면 자동 · 가산율은 기본 100%에 더하는 비율)').grid(row=1,column=0,columnspan=8,sticky='w',pady=(8,2))
         manual_values={}
         for i,rate in enumerate((100,150,200,250)):
             old=cfg.get('buckets_override') or {}
             manual_values[rate]=tk.StringVar(value=str(old[str(rate)]) if str(rate) in old else '')
-            ttk.Label(overrides,text=f'{rate}%').grid(row=2,column=i*2,sticky='w')
+            ttk.Label(overrides,text=premium_label(rate)).grid(row=2,column=i*2,sticky='w')
             ttk.Entry(overrides,textvariable=manual_values[rate],width=7).grid(row=2,column=i*2+1,padx=(3,10))
         def save():
             try:

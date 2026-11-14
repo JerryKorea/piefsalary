@@ -78,6 +78,9 @@ class GuiTests(unittest.TestCase):
         item='2026-10-12|가상직원';row=self.app.tree.item(item,'values')
         self.assertEqual(row[2:6],('18:00','21:00','09:00','21:00'))
         self.assertEqual(row[8],'120분')
+        self.assertEqual(row[9],'+50% 120분')
+        for column in ('day','name','start','end','clock_in','clock_out','gross','break','accepted','time'):
+            self.assertEqual(self.app.tree.column(column,'anchor'),self.app.tree.heading(column,'anchor'))
         s=self.app.store;first=s.rows('overtime')[0][1];second=list(first)
         second[0]=2;second[6]='21:00';second[7]='22:00';second[9]=None
         s.replace('overtime','synthetic.xlsx',[(2,first),(3,second)])
@@ -85,6 +88,10 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(row[2],'1: 18:00 / 2: 21:00')
         self.assertEqual(row[5],'1: 21:00 / 2: 누락')
         self.assertIn('확인 필요',row[-1])
+
+    def test_premium_labels_describe_only_extra_percentage(self):
+        from piefsalary.app import premium_label
+        self.assertEqual([premium_label(rate) for rate in (100,150,200,250)],['+0%','+50%','+100%','+150%'])
 
     def test_update_check_shows_progress_then_current_or_unavailable(self):
         import sys,types
