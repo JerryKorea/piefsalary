@@ -41,7 +41,8 @@ jobs:
           $policy = Join-Path $env:LOCALAPPDATA 'PIEFSalary/policy.json'
           $sentinel = Join-Path $env:LOCALAPPDATA 'PIEFSalary/update-test-data.txt'
           Set-Content -LiteralPath $sentinel -Value 'local data preserved'
-          $p = Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',"`"$pwd/update-smoke.ps1`"",'-ParentPid','99999999','-Setup',"`"$pwd/installer-output/PIEFSalary-Setup.exe`"",'-AppExe',"`"$exe`"",'-Backup',"`"$pwd/previous-app`"",'-NoDialog' -Wait -PassThru
+          $p = Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',"`"$pwd/update-smoke.ps1`"",'-ParentPid','99999999','-Setup',"`"$pwd/installer-output/PIEFSalary-Setup.exe`"",'-AppExe',"`"$exe`"",'-Backup',"`"$pwd/previous-app`"",'-NoDialog' -PassThru
+          if (!$p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw 'Update helper timed out' }
           if ($p.ExitCode -ne 0) { throw "Update exited with $($p.ExitCode)" }
           if (!(Test-Path $policy) -or (Get-Content -Raw $sentinel).Trim() -ne 'local data preserved') { throw 'Local policy or data was not preserved' }
           Start-Sleep -Seconds 8
