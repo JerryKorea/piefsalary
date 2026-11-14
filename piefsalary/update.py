@@ -67,14 +67,17 @@ class GithubUpdates:
     def _json(self,url):
         with self._open(url) as response:
             return json.loads(response.read(2*1024*1024))
-    def latest(self):
+    def latest(self,progress=None):
+        report=progress or (lambda *_:None)
+        report('저장소에 연결하고 있습니다…',None,None)
         query=urllib.parse.urlencode({'branch':BRANCH,'status':'success','per_page':20})
         # The workflow may exist only on the build branch, not the default
         # branch. Listing repository runs avoids workflow-name resolution via
         # the default branch while still selecting only our installer workflow.
         data=self._json(API+'/actions/runs?'+query)
-        for run in data.get('workflow_runs',[]):
-            if run.get('path')!='.github/workflows/windows-build.yml' or run.get('head_branch')!=BRANCH or run.get('conclusion')!='success' or run.get('event') not in ('push','workflow_dispatch'):continue
+        candidates=[run for run in data.get('workflow_runs',[]) if run.get('path')=='.github/workflows/windows-build.yml' and run.get('head_branch')==BRANCH and run.get('conclusion')=='success' and run.get('event') in ('push','workflow_dispatch')][:5]
+        for index,run in enumerate(candidates,1):
+            report(f'설치 파일을 확인하고 있습니다 ({index}/{len(candidates)})…',None,None)
             run_id=int(run['id']);number=int(run['run_number'])
             items=self._json(f'{API}/actions/runs/{run_id}/artifacts').get('artifacts',[])
             for item in items:
@@ -82,18 +85,23 @@ class GithubUpdates:
                 if item.get('name')=='pief-windows-installer' and not item.get('expired') and re.fullmatch(r'sha256:[0-9a-f]{64}',digest):
                     return {'run_id':run_id,'run_number':number,'sha':run.get('head_sha',''), 'artifact_id':int(item['id']),'digest':digest[7:]}
         return None
-    def download(self,release,directory):
+    def download(self,release,directory,progress=None):
+        report=progress or (lambda *_:None)
         folder=Path(directory);folder.mkdir(parents=True,exist_ok=True)
         archive=folder/'update.zip';installer=folder/'PIEFSalary-Setup.exe'
         h=hashlib.sha256();count=0
         try:
+            report('설치 파일에 연결하고 있습니다…',None,None)
             with self._open(f"{API}/actions/artifacts/{int(release['artifact_id'])}/zip",'application/vnd.github+json') as response, archive.open('wb') as out:
+                try:total=int(response.headers.get('Content-Length','0')) or None
+                except (AttributeError,ValueError,TypeError):total=None
                 while True:
                     data=response.read(1024*1024)
                     if not data:break
                     count+=len(data)
                     if count>MAX_ARCHIVE:raise ValueError('업데이트 파일이 너무 큽니다.')
-                    h.update(data);out.write(data)
+                    h.update(data);out.write(data);report('설치 파일을 내려받고 있습니다…',count,total)
+            report('파일의 무결성을 확인하고 있습니다…',None,None)
             if h.hexdigest()!=release['digest']:raise ValueError('업데이트 파일의 무결성 확인에 실패했습니다.')
             with zipfile.ZipFile(archive) as z:
                 entries=z.infolist()
@@ -113,7 +121,8 @@ try {
   Wait-Process -Id $ParentPid -ErrorAction SilentlyContinue
   $appDir = Split-Path -Parent $AppExe
   Copy-Item -LiteralPath $appDir -Destination $Backup -Recurse -Force
-  $p = Start-Process -FilePath $Setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -PassThru -Wait
+  $mode = if ($NoDialog) { '/VERYSILENT' } else { '/SILENT' }
+  $p = Start-Process -FilePath $Setup -ArgumentList $mode,'/SUPPRESSMSGBOXES','/NORESTART','/SP-' -PassThru -Wait
   if ($p.ExitCode -ne 0) { throw "Installer exit code: $($p.ExitCode)" }
   Start-Process -FilePath $AppExe
   Remove-Item -LiteralPath $Backup -Recurse -Force -ErrorAction SilentlyContinue

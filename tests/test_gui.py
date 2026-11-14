@@ -73,6 +73,22 @@ class GuiTests(unittest.TestCase):
         self.app.review_filter.set('전체');self.app.refresh_review()
         self.assertEqual(len(self.app.tree.get_children()),1)
 
+    def test_update_check_shows_progress_then_current_or_unavailable(self):
+        import sys,types
+        for release,which in [({'run_number':5},'info'),(None,'warning')]:
+            with self.subTest(release=release), patch('piefsalary.app.os',types.SimpleNamespace(name='nt')), patch.object(sys,'frozen',True,create=True), patch('piefsalary.app.UpdateSettings') as settings, patch('piefsalary.app.GithubUpdates') as client, patch('piefsalary.app.current_build',return_value=5), patch('piefsalary.app.messagebox.showinfo') as info, patch('piefsalary.app.messagebox.showwarning') as warning:
+                settings.return_value.read.return_value='token'
+                def latest(progress):
+                    progress('연결 확인 중',None,None)
+                    return release
+                client.return_value.latest.side_effect=latest
+                self.app.check_updates();self.app.update()
+                dialogs=[w for w in self.app.winfo_children() if w.winfo_class()=='Toplevel']
+                self.assertTrue(dialogs)
+                self.app.after(400,self.app.quit);self.app.mainloop()
+                if which=='info':self.assertIn('최신 버전',info.call_args.args[1])
+                else:self.assertIn('찾지 못했습니다',warning.call_args.args[1])
+
     def test_bundled_noto_font_is_used_for_interface(self):
         import tkinter.font as font
         from piefsalary.app import UI_FONT

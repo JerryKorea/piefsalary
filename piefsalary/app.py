@@ -91,6 +91,7 @@ class App(tk.Tk):
         s.configure('TCombobox',padding=(6,5),fieldbackground=SURFACE,bordercolor='#cddbdc')
         s.map('TCombobox',fieldbackground=[('readonly',SURFACE)])
         s.configure('TSeparator',background='#e1e9e9')
+        s.configure('Update.Horizontal.TProgressbar',background=ACCENT,troughcolor='#dfeae8',borderwidth=0)
 
     def build(self):
         wrap=ttk.Frame(self,padding=(24,18),style='Outer.TFrame');wrap.pack(fill='both',expand=True)
@@ -152,17 +153,47 @@ class App(tk.Tk):
             if UpdateSettings(self.store).read():self.check_updates(quiet=True)
         except Exception:pass
 
-    def _update_worker(self,work,done):
+    def _update_progress_window(self,title,description):
+        win=tk.Toplevel(self);win.title(title);win.transient(self);win.resizable(False,False)
+        frame=ttk.Frame(win,padding=20);frame.pack(fill='both',expand=True)
+        ttk.Label(frame,text=title,style='Heading.TLabel').pack(anchor='w')
+        text=tk.StringVar(value=description)
+        ttk.Label(frame,textvariable=text,wraplength=460).pack(anchor='w',pady=(10,10))
+        bar=ttk.Progressbar(frame,mode='indeterminate',length=440,style='Update.Horizontal.TProgressbar');bar.pack(fill='x');bar.start(12)
+        ttk.Label(frame,text='창을 닫으면 작업은 백그라운드에서 마무리되며 설치는 시작하지 않습니다.',style='Muted.TLabel',wraplength=460).pack(anchor='w',pady=(10,4))
+        ttk.Button(frame,text='닫기',command=win.destroy).pack(anchor='e',pady=(8,0))
+        win.update_idletasks()
+        x=max(0,self.winfo_rootx()+(self.winfo_width()-win.winfo_reqwidth())//2)
+        y=max(0,self.winfo_rooty()+(self.winfo_height()-win.winfo_reqheight())//2)
+        win.geometry(f'+{x}+{y}')
+        def progress(message,count,total):
+            if not win.winfo_exists():return
+            if count is not None:
+                if total:
+                    bar.stop();bar.configure(mode='determinate',maximum=total,value=min(count,total))
+                    text.set(f'{message}  {count/1048576:.1f} / {total/1048576:.1f} MB ({min(100,count*100//total)}%)')
+                else:text.set(f'{message}  {count/1048576:.1f} MB')
+            else:
+                if str(bar.cget('mode'))!='indeterminate':bar.configure(mode='indeterminate');bar.start(12)
+                text.set(message)
+        return win,progress
+
+    def _update_worker(self,work,done,progress=None):
         if getattr(self,'_updating',False):return
         self._updating=True;result=queue.Queue()
+        def report(message,count=None,total=None):result.put(('progress',(message,count,total)))
         def run():
-            try:result.put((True,work()))
-            except ValueError as e:result.put((False,str(e)))
-            except Exception:result.put((False,'업데이트 작업에 실패했습니다. 네트워크와 연결 설정을 확인하세요.'))
+            try:result.put(('done',(True,work(report))))
+            except ValueError as e:result.put(('done',(False,str(e))))
+            except Exception:result.put(('done',(False,'업데이트 작업에 실패했습니다. 네트워크와 연결 설정을 확인하세요.')))
         def poll():
-            try:ok,value=result.get_nowait()
-            except queue.Empty:self.after(150,poll);return
-            self._updating=False;done(ok,value)
+            while True:
+                try:kind,value=result.get_nowait()
+                except queue.Empty:self.after(150,poll);return
+                if kind=='progress':
+                    if progress:progress(*value)
+                else:
+                    self._updating=False;done(*value);return
         threading.Thread(target=run,daemon=True).start();self.after(150,poll)
 
     def check_updates(self,quiet=False):
@@ -176,24 +207,35 @@ class App(tk.Tk):
         if not token:
             if not quiet:messagebox.showinfo('업데이트 확인','자료 등록 화면에서 업데이트 연결 설정을 먼저 완료하세요.',parent=self)
             return
-        if not quiet:self.status.set('업데이트를 확인하고 있습니다…')
+        if getattr(self,'_updating',False):
+            if not quiet:messagebox.showinfo('업데이트 확인','이미 업데이트 작업이 진행 중입니다. 잠시 기다려 주세요.',parent=self)
+            return
+        dialog,progress=self._update_progress_window('업데이트 확인','새 버전을 확인하고 있습니다…') if not quiet else (None,None)
         def checked(ok,value):
-            if not quiet:self.status.set('업데이트 확인을 마쳤습니다.')
+            if dialog:
+                if not dialog.winfo_exists():return
+                dialog.destroy()
             if not ok:
                 if not quiet:messagebox.showerror('업데이트 확인',value,parent=self)
                 return
-            if value is None or value['run_number']<=current_build():
-                if not quiet:messagebox.showinfo('업데이트 확인','현재 사용 가능한 새 버전이 없습니다.',parent=self)
+            if value is None:
+                if not quiet:messagebox.showwarning('업데이트 확인','사용 가능한 설치 파일을 찾지 못했습니다. 나중에 다시 확인하거나 관리자에게 문의하세요.',parent=self)
+                return
+            if value['run_number']<=current_build():
+                if not quiet:messagebox.showinfo('업데이트 확인','최신 버전을 사용하고 있습니다. 업데이트가 필요하지 않습니다.',parent=self)
                 return
             if not messagebox.askyesno('업데이트','새 버전이 있습니다. 지금 내려받아 설치할까요?\n진행 중인 입력을 저장한 뒤 프로그램이 종료되고 다시 실행됩니다.',parent=self):return
-            self.status.set('업데이트를 내려받고 확인하고 있습니다…')
+            downloading,download_progress=self._update_progress_window('업데이트 다운로드','설치 파일을 준비하고 있습니다…')
             def downloaded(ok,path):
-                if not ok:self.status.set('업데이트에 실패했습니다.');messagebox.showerror('업데이트 실패',path,parent=self);return
+                if not downloading.winfo_exists():return
+                downloading.destroy()
+                if not ok:messagebox.showerror('업데이트 실패',path,parent=self);return
                 try:
+                    messagebox.showinfo('업데이트 설치','설치 준비가 완료되었습니다. 확인을 누르면 프로그램이 종료되고 설치 진행 창이 열립니다.',parent=self)
                     launch_installer(path);self.store.db.close();self.destroy()
                 except Exception as e:messagebox.showerror('업데이트 실패',str(e),parent=self)
-            self._update_worker(lambda:GithubUpdates(token).download(value,tempfile.mkdtemp(prefix='pief-download-')),downloaded)
-        self._update_worker(lambda:GithubUpdates(token).latest(),checked)
+            self._update_worker(lambda report:GithubUpdates(token).download(value,tempfile.mkdtemp(prefix='pief-download-'),progress=report),downloaded,download_progress)
+        self._update_worker(lambda report:GithubUpdates(token).latest(progress=report),checked,progress)
 
     def backup_data(self):
         path=filedialog.asksaveasfilename(title='암호화 백업 저장',defaultextension='.pief',initialfile=f'급여자료_{date.today().isoformat()}.pief',filetypes=[('급여자료 백업','*.pief')])
