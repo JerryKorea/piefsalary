@@ -181,13 +181,15 @@ class App(tk.Tk):
         top=ttk.Frame(self.review);top.pack(fill='x')
         ttk.Label(top,text='직원별 근무일 검토',style='Heading.TLabel').pack(side='left')
         ttk.Button(top,text='선택한 날짜 검토',command=self.edit_day).pack(side='right')
+        ttk.Button(top,text='선택 직원 전체 검토',command=self.employee_review).pack(side='right',padx=(0,8))
         ttk.Label(self.review,text='행을 선택해 휴일 여부와 휴게시간을 확인하세요. 오류가 있는 행은 계산을 확정하지 않습니다.',style='Muted.TLabel').pack(anchor='w',pady=(5,12))
         box=ttk.Frame(self.review);box.pack(fill='both',expand=True)
         self.tree=ttk.Treeview(box,columns=('day','name','gross','break','time','state'),show='headings',selectmode='browse')
-        for c,t,w in [('day','근무일',100),('name','직원',100),('gross','겹친 시간',80),('break','공제',65),('time','가산율별 인정시간',190),('state','검토 상태',260)]:
+        for c,t,w in [('day','근무일',170),('name','직원',100),('gross','겹친 시간',80),('break','공제',65),('time','가산율별 인정시간',190),('state','검토 상태',260)]:
             self.tree.heading(c,text=t);self.tree.column(c,width=w,stretch=c=='state',anchor='w')
         bar=ttk.Scrollbar(box,orient='vertical',command=self.tree.yview);self.tree.configure(yscrollcommand=bar.set)
         self.tree.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
+        self.tree.tag_configure('holiday',foreground='#b42318')
         self.tree.bind('<Double-1>',lambda e:self.edit_day())
 
     def build_staff(self):
@@ -682,14 +684,71 @@ class App(tk.Tk):
                 result=calculate_day(records,holiday=override_from_config(cfg),breaks=breaks,include_zero=cfg.get('include_zero',False),deduction_override=cfg.get('deduction_override'),buckets_override=cfg.get('buckets_override'))
                 state=' / '.join(result['blocked'] or result['warnings']) or '검토 필요'
                 t=' · '.join(f'{x}% {n}분' for x,n in sorted(result['buckets'].items())) or '—'
-                self.tree.insert('', 'end',iid=key[0]+'|'+key[1],values=(key[0],key[1],f"{result['gross']}분",f"{result['break']}분",t,state))
+                d=date.fromisoformat(key[0]);special=d.weekday()>=5 or bool(holiday_name(d))
+                label=key[0]+' ('+'월화수목금토일'[d.weekday()]+')'+(' · '+holiday_name(d) if holiday_name(d) else '')
+                self.tree.insert('', 'end',iid=key[0]+'|'+key[1],values=(label,key[1],f"{result['gross']}분",f"{result['break']}분",t,state),tags=('holiday',) if special else ())
             except Exception as e:self.tree.insert('', 'end',iid=key[0]+'|'+key[1],values=(key[0],key[1],'—','—','—',f'확인 필요: {e}'))
         if self.parse_errors:self.status.set(f'시간외 자료 {len(self.parse_errors)}건을 읽지 못했습니다. 원본을 확인하세요. 첫 오류: {self.parse_errors[0]}')
 
-    def edit_day(self):
+    def employee_review(self):
         selection=self.tree.selection()
-        if not selection:return
-        day,name=selection[0].split('|',1);key=(day,name);records=self.groups[key]
+        if not selection:
+            messagebox.showinfo('직원 선택','목록에서 직원의 근무일을 먼저 선택하세요.',parent=self);return
+        name=selection[0].split('|',1)[1]
+        win=tk.Toplevel(self);win.title(name+' · 시간외 전체 검토')
+        win.geometry(f'{min(1050,win.winfo_screenwidth()-40)}x{min(700,win.winfo_screenheight()-100)}');win.transient(self)
+        panel=ttk.Frame(win,padding=18);panel.pack(fill='both',expand=True)
+        ttk.Label(panel,text=name+' · 시간외 전체 검토',style='Heading.TLabel').pack(anchor='w')
+        summary=tk.StringVar();note=tk.StringVar()
+        ttk.Label(panel,textvariable=summary,wraplength=950,justify='left').pack(anchor='w',pady=(12,4))
+        ttk.Label(panel,textvariable=note,style='Muted.TLabel',wraplength=950).pack(anchor='w',pady=(0,10))
+        box=ttk.Frame(panel);box.pack(fill='both',expand=True)
+        columns=('day','gross','break','time','state')
+        tree=ttk.Treeview(box,columns=columns,show='headings',selectmode='browse')
+        for c,t,w in [('day','근무일',180),('gross','겹친 시간',100),('break','공제',80),('time','가산율별 인정시간',240),('state','검토 상태',300)]:
+            tree.heading(c,text=t);tree.column(c,width=w,stretch=c=='state',anchor='w')
+        tree.tag_configure('holiday',foreground='#b42318')
+        bar=ttk.Scrollbar(box,orient='vertical',command=tree.yview);tree.configure(yscrollcommand=bar.set)
+        tree.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
+        reverse=[False]
+        def populate():
+            tree.delete(*tree.get_children())
+            for iid in self.tree.get_children():
+                if iid.split('|',1)[1]!=name:continue
+                values=self.tree.item(iid,'values');tree.insert('', 'end',iid=iid,values=(values[0],*values[2:]),tags=self.tree.item(iid,'tags'))
+            try:
+                try: paydate=date.fromisoformat(self.pay_date.get().strip())
+                except ValueError: paydate=date.fromisoformat(self.store.period+'-01')
+                result=calculate_month(self.store,paydate)
+                matches=[e for e in result['employees'] if e['name']==name]
+                if len(matches)!=1:raise ValueError('급여 기본값에서 직원을 유일하게 찾을 수 없습니다.')
+                e=matches[0];value=e['ordinary'];minutes=sum(e['buckets'].values())
+                rate=f"{value['per_minute']:,.2f}원" if 'per_minute' in value else '수당 제외'
+                summary.set(f"분당 통상임금 {rate}   ·   실적 인정 {minutes:,}분   ·   정액 {e['fixed_minutes']:,}분\n정액분 {value['fixed']:,}원   +   실적분 {value['actual']:,}원   =   총 시간외수당 {e['earnings']['시간외근무수당']:,}원")
+                issues=result['issues']+e['issues']
+                note.set(('잠정 계산 · 확인 필요: '+' / '.join(issues)) if issues else '가산율별 실적에 정액분을 합산한 금액입니다. 미확정 급여는 지급 전 확인하세요.')
+            except (ValueError,KeyError,TypeError) as exc:
+                summary.set('수당 계산을 표시할 수 없습니다.');note.set(str(exc))
+        def sort_days():
+            reverse[0]=not reverse[0]
+            for index,iid in enumerate(sorted(tree.get_children(),reverse=reverse[0])):tree.move(iid,'',index)
+        tree.heading('day',text='근무일 ↕',command=sort_days)
+        def open_day(event=None):
+            chosen=tree.selection()
+            if not chosen:return
+            key=tuple(chosen[0].split('|',1));dialog=self.edit_day(key)
+            if dialog:self.wait_window(dialog)
+            populate()
+        tree.bind('<Double-1>',open_day)
+        ttk.Button(panel,text='선택한 근무일 검토',command=open_day).pack(anchor='e',pady=(10,0))
+        populate()
+
+    def edit_day(self, key=None):
+        if key is None:
+            selection=self.tree.selection()
+            if not selection:return
+            key=tuple(selection[0].split('|',1))
+        day,name=key;records=self.groups[key]
         cfg=self.store.get_pref('day:'+day+':'+name,{})
         win=tk.Toplevel(self);win.title('근무일 검토')
         win.geometry(f'{min(850,win.winfo_screenwidth()-40)}x{min(720,win.winfo_screenheight()-100)}');win.transient(self);win.grab_set()
@@ -755,6 +814,7 @@ class App(tk.Tk):
                 win.destroy();self.refresh_review()
             except ValueError as e:messagebox.showerror('입력 확인',str(e),parent=win)
         ttk.Button(p,text='검토 내용 저장',command=save).pack(anchor='e',pady=(15,0))
+        return win
 
     def edit_record(self, parent, record):
         win=tk.Toplevel(parent);win.title(f'기록 수정 · No.{record.number}');win.transient(parent);win.grab_set()

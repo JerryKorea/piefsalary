@@ -43,6 +43,26 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(len(canvases),1);self.assertLess(canvases[0].yview()[1],1)
         self.assertTrue(self.app.staff_tree.cget('yscrollcommand'))
 
+    def test_employee_review_displays_sorted_days_and_holiday(self):
+        s=self.app.store
+        row=s.rows('overtime')[0][1]
+        other=list(row);other[0]=2;other[4]='2026-10-17';other[5]='휴일근무';other[6]='09:00';other[7]='13:00';other[8]='09:00';other[9]='13:00'
+        s.replace('overtime','synthetic.xlsx',[(2,row),(3,other)])
+        self.app.refresh_review();self.app.update()
+        day='2026-10-17|가상직원'
+        self.assertIn('(토)',self.app.tree.item(day,'values')[0])
+        self.assertIn('holiday',self.app.tree.item(day,'tags'))
+        self.app.tree.selection_set(day);self.app.employee_review();self.app.update()
+        win=self.app.winfo_children()[-1]
+        trees=[]
+        def visit(widget):
+            if widget.winfo_class()=='Treeview':trees.append(widget)
+            for child in widget.winfo_children():visit(child)
+        visit(win)
+        self.assertEqual(len(trees),1)
+        self.assertEqual(list(trees[0].get_children()),['2026-10-12|가상직원',day])
+        win.destroy()
+
     def test_bundled_noto_font_is_used_for_interface(self):
         import tkinter.font as font
         from piefsalary.app import UI_FONT
