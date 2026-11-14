@@ -42,3 +42,11 @@ class GuiTests(unittest.TestCase):
         canvases=[w for w in self.app.home.winfo_children() if w.winfo_class()=='Canvas']
         self.assertEqual(len(canvases),1);self.assertLess(canvases[0].yview()[1],1)
         self.assertTrue(self.app.staff_tree.cget('yscrollcommand'))
+
+    def test_bundled_noto_font_is_used_for_interface(self):
+        import tkinter.font as font
+        from piefsalary.app import UI_FONT
+        self.assertTrue((Path(__file__).resolve().parents[1]/'piefsalary'/'data'/'fonts'/'NotoSansKR-VF.ttf').is_file())
+        self.assertEqual(font.nametofont('TkDefaultFont').cget('family'), UI_FONT)
+        if os.name == 'nt':
+            self.assertEqual(font.nametofont('TkDefaultFont').actual('family'), UI_FONT)

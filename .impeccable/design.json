@@ -1,11 +1,29 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-13T10:12:25Z",
+  "generatedAt": "2026-11-14T07:37:08Z",
   "title": "Design System: 급여 업무 도구",
   "tokens": {
-    "colors": {"canvas": "#f4f6f8", "text": "#182b36", "muted": "#536874", "table": "#ffffff"},
-    "typography": {"windowsFamily": "맑은 고딕", "titlePt": 20, "headingPt": 13, "bodyPt": 10, "tableHeadingPt": 9},
-    "spacing": {"outerX": 24, "outerY": 20, "panel": 18, "dialog": 20, "tableRow": 29}
+    "colors": {
+      "canvas": "#f3f6f8",
+      "text": "#172c35",
+      "muted": "#526873",
+      "accent": "#14685b",
+      "table": "#ffffff"
+    },
+    "typography": {
+      "windowsFamily": "Noto Sans KR",
+      "titlePt": 20,
+      "headingPt": 13,
+      "bodyPt": 10,
+      "tableHeadingPt": 9
+    },
+    "spacing": {
+      "outerX": 24,
+      "outerY": 18,
+      "panel": 18,
+      "dialog": 20,
+      "tableRow": 34
+    }
   },
   "extensions": {
     "colorMeta": {
@@ -24,6 +42,10 @@
       "table": {
         "role": "neutral",
         "displayName": "White table body"
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Deep green task accent"
       }
     },
     "typographyMeta": {
@@ -50,21 +72,21 @@
   },
   "components": [],
   "narrative": {
-    "overview": "A restrained, Korean-language Tk desktop workspace. Text and tables carry the payroll review workflow; native themed controls provide interaction.",
+    "overview": "A Korean-language Tk desktop workspace with a quiet, modern palette and a table-first payroll review workflow.",
     "keyCharacteristics": [
-      "Six horizontal task tabs",
-      "White, vertically scrollable tables",
-      "Persistent muted status line",
-      "Platform-themed controls and dialogs"
+      "Six horizontal task tabs with a selected state",
+      "Noto Sans KR interface typography",
+      "White data tables with pale green selection",
+      "Persistent status line and visible current payroll month"
     ],
     "rules": [],
     "dos": [
       "Do keep task labels, instructions, and review states explicit in Korean.",
-      "Do preserve the compact hierarchy, table-first workflow, and text-based status cues.",
+      "Do preserve the compact hierarchy, table-first workflow, and text-based status cues. Use green for current selection and the primary task action.",
       "Do account for host font metrics, theme behavior, window resizing, and scroll access when extending a screen."
     ],
     "donts": [
-      "Don't assume custom accent colors, animations, shadows, or responsive breakpoints exist in the current implementation."
+      "Don't rely on color alone to communicate payroll or review state. Do not assume animations, shadows, or responsive breakpoints exist."
     ]
   }
 }

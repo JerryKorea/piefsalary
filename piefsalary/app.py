@@ -4,6 +4,8 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 import shutil
 import tempfile
 import os
+import ctypes
+import tkinter.font as tkfont
 from pathlib import Path
 from collections import Counter
 from datetime import date
@@ -20,44 +22,89 @@ from .calendar_kr import override_from_config, holiday_name
 
 LABELS={'payroll':'급여 기본값','overtime':'시간외근무','health':'건강·장기요양보험','pension':'국민연금','employment':'고용보험'}
 
+# The bundled Korean family is loaded privately: no system font installation
+# or administrator rights are needed by the Windows installer.
+UI_FONT = 'Noto Sans KR'
+CANVAS = '#f3f6f8'
+SURFACE = '#ffffff'
+INK = '#172c35'
+MUTED = '#526873'
+ACCENT = '#14685b'
+
+def register_ui_font():
+    if os.name != 'nt':
+        return False
+    font = Path(__file__).resolve().parent / 'data' / 'fonts' / 'NotoSansKR-VF.ttf'
+    if not font.is_file():
+        return False
+    try:
+        return bool(ctypes.windll.gdi32.AddFontResourceExW(str(font), 0x10, 0))
+    except (AttributeError, OSError):
+        return False
+
 class App(tk.Tk):
     def __init__(self):
+        register_ui_font()
         super().__init__()
         self.title('급여 업무 도구 · 개발 중')
         self.geometry('1180x760'); self.minsize(900, 620)
         self.store=Store(); self.contacts=ContactBook(self.store);self.gmail=GmailSettings(self.store); self.groups={}; self.parse_errors=[];self.calculation=None;self.calculation_date=None
-        self.configure(bg='#f4f6f8')
+        self.configure(bg=CANVAS)
         self.create_style(); self.build();self.store.on_change=self.invalidate_calculation;self.refresh()
 
     def create_style(self):
         s=ttk.Style(self)
         if 'clam' in s.theme_names(): s.theme_use('clam')
-        family='맑은 고딕' if os.name=='nt' else 'noto sans cjk jp'
-        s.configure('.', font=(family,10), background='#f4f6f8', foreground='#182b36')
-        s.configure('Title.TLabel',font=(family,20,'bold'))
+        family=UI_FONT
+        for name in ('TkDefaultFont','TkTextFont','TkMenuFont','TkHeadingFont','TkFixedFont'):
+            tkfont.nametofont(name).configure(family=family)
+        self.option_add('*Font', (family, 10))
+        s.configure('.', font=(family,10), background=SURFACE, foreground=INK)
+        s.configure('Outer.TFrame',background=CANVAS)
+        s.configure('TFrame',background=SURFACE)
+        s.configure('TLabel',background=SURFACE,foreground=INK)
+        s.configure('Title.TLabel',background=CANVAS,foreground=INK,font=(family,20,'bold'))
+        s.configure('HeaderMuted.TLabel',background=CANVAS,foreground=MUTED,font=(family,10))
+        s.configure('Period.TLabel',background=CANVAS,foreground=ACCENT,font=(family,10,'bold'))
+        s.configure('Count.TLabel',background=SURFACE,foreground=ACCENT,font=(family,10,'bold'))
         s.configure('Heading.TLabel',font=(family,13,'bold'))
-        s.configure('Muted.TLabel',foreground='#536874')
-        s.configure('TNotebook',borderwidth=0)
-        s.configure('TNotebook.Tab',padding=(20,10))
-        s.configure('Treeview',rowheight=29,background='white',fieldbackground='white')
-        s.configure('Treeview.Heading',font=(family,9,'bold'))
-        s.configure('TButton',padding=(12,7))
+        s.configure('Muted.TLabel',foreground=MUTED)
+        s.configure('Status.TLabel',background=CANVAS,foreground=MUTED,font=(family,9))
+        s.configure('TNotebook',background=CANVAS,borderwidth=0,tabmargins=(0,0,0,0))
+        s.configure('TNotebook.Tab',font=(family,10,'bold'),padding=(16,11),background='#e8eef0',foreground=MUTED,borderwidth=0)
+        s.map('TNotebook.Tab',background=[('selected',SURFACE),('active','#dfeae8')],foreground=[('selected',ACCENT),('active',INK)])
+        s.configure('Treeview',font=(family,10),rowheight=34,background=SURFACE,fieldbackground=SURFACE,foreground=INK,bordercolor='#d8e2e4',borderwidth=1,relief='solid')
+        s.map('Treeview',background=[('selected','#dcefe9')],foreground=[('selected',INK)])
+        s.configure('Treeview.Heading',font=(family,9,'bold'),background='#eef3f3',foreground='#3e5960',relief='flat',padding=(8,8))
+        s.map('Treeview.Heading',background=[('active','#e5efed')])
+        s.configure('TButton',font=(family,10,'bold'),padding=(12,8),background=SURFACE,foreground=INK,bordercolor='#cddbdc',borderwidth=1,relief='solid')
+        s.map('TButton',background=[('disabled','#f1f4f4'),('pressed','#dceae7'),('active','#edf5f2')],foreground=[('disabled','#8a999d')],bordercolor=[('focus',ACCENT)])
+        s.configure('Primary.TButton',font=(family,10,'bold'),padding=(14,8),background=ACCENT,foreground='white',bordercolor=ACCENT,borderwidth=1,relief='solid')
+        s.map('Primary.TButton',background=[('disabled','#a6bab4'),('pressed','#0c5148'),('active','#0f594f')],foreground=[('disabled','#ffffff')])
+        s.configure('TEntry',padding=(8,6),fieldbackground=SURFACE,bordercolor='#cddbdc',lightcolor='#cddbdc',darkcolor='#cddbdc')
+        s.map('TEntry',bordercolor=[('focus',ACCENT)],lightcolor=[('focus',ACCENT)],darkcolor=[('focus',ACCENT)])
+        s.configure('TCombobox',padding=(6,5),fieldbackground=SURFACE,bordercolor='#cddbdc')
+        s.map('TCombobox',fieldbackground=[('readonly',SURFACE)])
+        s.configure('TSeparator',background='#e1e9e9')
 
     def build(self):
-        wrap=ttk.Frame(self,padding=(24,20));wrap.pack(fill='both',expand=True)
-        ttk.Label(wrap,text='급여 업무 도구',style='Title.TLabel').pack(anchor='w')
-        ttk.Label(wrap,text='자료 등록과 시간외 검토 · 저장된 내용은 이 PC에서 다시 불러옵니다',style='Muted.TLabel').pack(anchor='w',pady=(2,16))
+        wrap=ttk.Frame(self,padding=(24,18),style='Outer.TFrame');wrap.pack(fill='both',expand=True)
+        header=ttk.Frame(wrap,style='Outer.TFrame');header.pack(fill='x',pady=(0,18))
+        identity=ttk.Frame(header,style='Outer.TFrame');identity.pack(side='left',fill='x',expand=True)
+        ttk.Label(identity,text='급여 업무 도구',style='Title.TLabel').pack(anchor='w')
+        ttk.Label(identity,text='자료 등록과 시간외 검토 · 저장된 내용은 이 PC에서 다시 불러옵니다',style='HeaderMuted.TLabel').pack(anchor='w',pady=(3,0))
+        self.header_period=ttk.Label(header,text='',style='Period.TLabel');self.header_period.pack(side='right',anchor='s',pady=(0,3))
         self.tabs=ttk.Notebook(wrap);self.tabs.pack(fill='both',expand=True)
         self.home=ttk.Frame(self.tabs,padding=18);self.review=ttk.Frame(self.tabs,padding=18);self.insurance=ttk.Frame(self.tabs,padding=18);self.staff=ttk.Frame(self.tabs,padding=18);self.recipients=ttk.Frame(self.tabs,padding=18);self.summary=ttk.Frame(self.tabs,padding=18)
         self.tabs.add(self.home,text='자료 등록');self.tabs.add(self.review,text='시간외 검토');self.tabs.add(self.insurance,text='보험 대조');self.tabs.add(self.staff,text='직원 설정');self.tabs.add(self.summary,text='급여 계산');self.tabs.add(self.recipients,text='명세서 수신자')
         self.build_home();self.build_review();self.build_insurance();self.build_staff();self.build_summary();self.build_recipients()
         self.status=tk.StringVar(value='가상 데이터로 기능 검증 중입니다. 실제 지급 전 원자료 대조가 필요합니다.')
         self.tabs.pack_forget()
-        ttk.Label(wrap,textvariable=self.status,style='Muted.TLabel').pack(side='bottom',anchor='w',pady=(12,0))
+        ttk.Label(wrap,textvariable=self.status,style='Status.TLabel').pack(side='bottom',anchor='w',pady=(10,0))
         self.tabs.pack(fill='both',expand=True)
 
     def build_home(self):
-        canvas=tk.Canvas(self.home,highlightthickness=0,background='#f4f6f8')
+        canvas=tk.Canvas(self.home,highlightthickness=0,background=SURFACE)
         bar=ttk.Scrollbar(self.home,orient='vertical',command=canvas.yview);canvas.configure(yscrollcommand=bar.set)
         canvas.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
         panel=ttk.Frame(canvas);window=canvas.create_window((0,0),window=panel,anchor='nw')
@@ -65,13 +112,16 @@ class App(tk.Tk):
         canvas.bind('<Configure>',lambda e:canvas.itemconfigure(window,width=e.width))
         ttk.Label(panel,text='업무 자료',style='Heading.TLabel').pack(anchor='w')
         ttk.Label(panel,text='자료는 선택한 급여월에 저장됩니다. 같은 달에 같은 종류를 다시 불러오면 해당 자료가 교체됩니다.',style='Muted.TLabel').pack(anchor='w',pady=(4,14))
-        self.period_label=ttk.Label(panel,text='',style='Heading.TLabel');self.period_label.pack(anchor='w',pady=(0,8))
+        source_header=ttk.Frame(panel);source_header.pack(fill='x',pady=(0,8))
+        self.period_label=ttk.Label(source_header,text='',style='Heading.TLabel');self.period_label.pack(side='left')
+        self.source_count=ttk.Label(source_header,text='',style='Count.TLabel');self.source_count.pack(side='right')
         self.source_labels={}
         for kind,label in LABELS.items():
-            line=ttk.Frame(panel);line.pack(fill='x',pady=4)
-            ttk.Label(line,text=label,width=20).pack(side='left')
+            line=ttk.Frame(panel);line.pack(fill='x',pady=5)
+            ttk.Label(line,text=label,width=22,font=(UI_FONT,10,'bold')).pack(side='left')
             self.source_labels[kind]=ttk.Label(line,text='등록되지 않음',style='Muted.TLabel');self.source_labels[kind].pack(side='left',fill='x',expand=True)
             ttk.Button(line,text='파일 선택',command=lambda k=kind:self.import_file(k)).pack(side='right')
+            ttk.Separator(panel).pack(fill='x')
         ttk.Separator(panel).pack(fill='x',pady=20)
         ttk.Label(panel,text='사용 순서',style='Heading.TLabel').pack(anchor='w')
         ttk.Label(panel,text='급여월 선택 → 자료 등록 → 시간외 검토 → 보험 대조 → 급여 계산 → 명세서 준비',justify='left').pack(anchor='w',pady=(8,0))
@@ -385,7 +435,7 @@ class App(tk.Tk):
         ttk.Label(top,text='지급일  YYYY-MM-DD').pack(side='left',padx=(24,6))
         self.pay_date=tk.StringVar();ttk.Entry(top,textvariable=self.pay_date,width=14).pack(side='left')
         self.pay_date.trace_add('write',self.invalidate_calculation)
-        ttk.Button(top,text='계산·검토',command=self.refresh_calculation).pack(side='left',padx=8)
+        ttk.Button(top,text='계산·검토',style='Primary.TButton',command=self.refresh_calculation).pack(side='left',padx=8)
         self.summary_status=tk.StringVar(value='지급일을 입력한 후 계산하세요.')
         ttk.Label(self.summary,textvariable=self.summary_status,style='Muted.TLabel').pack(anchor='w',pady=(8,12))
         box=ttk.Frame(self.summary)
@@ -585,10 +635,12 @@ class App(tk.Tk):
 
     def refresh(self):
         self.period_label.configure(text=f'현재 급여월  {self.store.period}')
+        self.header_period.configure(text=f'급여월  {self.store.period}')
         self.pay_date.set(self.store.get_pref('paydate:'+self.store.period,''))
         self.pay_tree.delete(*self.pay_tree.get_children())
         self.summary_status.set('지급일을 입력한 후 계산하세요.')
         sources={k:(n,d) for k,n,d in self.store.sources()}
+        self.source_count.configure(text=f'등록한 자료  {sum(kind in sources for kind in LABELS)} / {len(LABELS)}')
         for kind,label in self.source_labels.items():
             label.configure(text=f'{sources[kind][0]} · {len(self.store.rows(kind))}건' if kind in sources else '등록되지 않음')
         self.refresh_staff();self.refresh_review();self.refresh_insurance();self.refresh_contacts()
@@ -642,7 +694,7 @@ class App(tk.Tk):
         win=tk.Toplevel(self);win.title('근무일 검토')
         win.geometry(f'{min(850,win.winfo_screenwidth()-40)}x{min(720,win.winfo_screenheight()-100)}');win.transient(self);win.grab_set()
         shell=ttk.Frame(win);shell.pack(fill='both',expand=True)
-        canvas=tk.Canvas(shell,highlightthickness=0,background='#f4f6f8')
+        canvas=tk.Canvas(shell,highlightthickness=0,background=SURFACE)
         bar=ttk.Scrollbar(shell,orient='vertical',command=canvas.yview);canvas.configure(yscrollcommand=bar.set)
         canvas.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
         p=ttk.Frame(canvas,padding=20);window=canvas.create_window((0,0),window=p,anchor='nw')
