@@ -34,6 +34,22 @@ INK = '#172c35'
 MUTED = '#526873'
 ACCENT = '#14685b'
 
+def review_record_times(records):
+    """신청이 여러 건이면 각 시각에 같은 신청 번호를 표시한다."""
+    ordered=sorted(records,key=lambda record:(record.start,record.number))
+    def fmt(value):
+        if value is None:return '누락'
+        return ('익일 ' if value>=1440 else '')+f'{(value%1440)//60:02}:{value%60:02}'
+    def column(field):
+        return ' / '.join((f'{record.number}: ' if len(ordered)>1 else '')+fmt(getattr(record,field)) for record in ordered)
+    return tuple(column(field) for field in ('start','end','clock_in','clock_out'))
+
+def widen_review_times(tree,values,offset):
+    font=tkfont.nametofont('TkDefaultFont')
+    for index,column in enumerate(('start','end','clock_in','clock_out')):
+        width=font.measure(values[offset+index])+24
+        if width>tree.column(column,'width'):tree.column(column,width=width)
+
 def register_ui_font():
     if os.name != 'nt':
         return False
@@ -289,7 +305,7 @@ class App(tk.Tk):
         ttk.Label(top,text='직원별 근무일 검토',style='Heading.TLabel').pack(side='left')
         ttk.Button(top,text='선택한 날짜 검토',command=self.edit_day).pack(side='right')
         ttk.Button(top,text='선택 직원 전체 검토',command=self.employee_review).pack(side='right',padx=(0,8))
-        ttk.Label(self.review,text='휴게는 자동 공제됩니다. 확인이 필요한 행을 선택해 기록을 수정하거나 확인하세요.',style='Muted.TLabel').pack(anchor='w',pady=(5,8))
+        ttk.Label(self.review,text='휴게는 자동 공제됩니다. 여러 신청은 번호별로 표시됩니다. 아래 가로 스크롤로 모든 항목을 볼 수 있습니다.',style='Muted.TLabel').pack(anchor='w',pady=(5,8))
         filters=ttk.Frame(self.review);filters.pack(fill='x',pady=(0,8))
         ttk.Label(filters,text='직원').pack(side='left')
         self.review_employee=tk.StringVar(value='전체 직원')
@@ -304,11 +320,13 @@ class App(tk.Tk):
         self.review_employee_box.bind('<<ComboboxSelected>>',lambda e:self.refresh_review())
         self.review_filter_box.bind('<<ComboboxSelected>>',lambda e:self.refresh_review())
         box=ttk.Frame(self.review);box.pack(fill='both',expand=True)
-        self.tree=ttk.Treeview(box,columns=('day','name','gross','break','time','state'),show='headings',selectmode='browse')
-        for c,t,w in [('day','근무일',170),('name','직원',100),('gross','인정 전',80),('break','자동 공제',75),('time','가산율별 인정시간',190),('state','검토 상태',260)]:
-            self.tree.heading(c,text=t);self.tree.column(c,width=w,stretch=c=='state',anchor='w')
-        bar=ttk.Scrollbar(box,orient='vertical',command=self.tree.yview);self.tree.configure(yscrollcommand=bar.set)
-        self.tree.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
+        self.tree=ttk.Treeview(box,columns=('day','name','start','end','clock_in','clock_out','gross','break','accepted','time','state'),show='headings',selectmode='browse')
+        for c,t,w in [('day','근무일',170),('name','직원',100),('start','신청 시작',120),('end','신청 종료',120),('clock_in','출근',120),('clock_out','퇴근',120),('gross','인정 전',80),('break','자동 공제',85),('accepted','인정시간',85),('time','가산율별 인정시간',190),('state','검토 상태',260)]:
+            self.tree.heading(c,text=t);self.tree.column(c,width=w,stretch=False,anchor='w')
+        bar=ttk.Scrollbar(box,orient='vertical',command=self.tree.yview)
+        horizontal=ttk.Scrollbar(box,orient='horizontal',command=self.tree.xview)
+        self.tree.configure(yscrollcommand=bar.set,xscrollcommand=horizontal.set)
+        horizontal.pack(side='bottom',fill='x');bar.pack(side='right',fill='y');self.tree.pack(side='left',fill='both',expand=True)
         self.tree.tag_configure('holiday',foreground='#b42318')
         self.tree.bind('<Double-1>',lambda e:self.edit_day())
 
@@ -820,6 +838,7 @@ class App(tk.Tk):
         if self.review_employee.get() not in ('전체 직원',*names):self.review_employee.set('전체 직원')
         for key,records in sorted(self.groups.items()):
             cfg=self.store.get_pref('day:'+key[0]+':'+key[1],{})
+            times=review_record_times(records)
             d=date.fromisoformat(key[0]);special=d.weekday()>=5 or bool(holiday_name(d))
             label=key[0]+' ('+'월화수목금토일'[d.weekday()]+')'+(' · '+holiday_name(d) if holiday_name(d) else '')
             try:
@@ -829,8 +848,9 @@ class App(tk.Tk):
                 state=('확인 필요 · '+' / '.join(result['blocked'] or result['warnings'])) if pending else ('확인 완료' if result['warnings'] else '정상')
                 if key[1] in EXCLUDED:pending=False;state='수당 지급 제외'
                 t=' · '.join(f'{x}% {n}분' for x,n in sorted(result['buckets'].items())) or '—'
-                values=(label,key[1],f"{result['gross']}분",f"{result['break']}분",t,state)
-            except Exception as e:pending=True;values=(label,key[1],'—','—','—',f'확인 필요: {e}')
+                accepted='미확정' if result['blocked'] else f"{sum(result['buckets'].values())}분"
+                values=(label,key[1],*times,f"{result['gross']}분",f"{result['break']}분",accepted,t,state)
+            except Exception as e:pending=True;values=(label,key[1],*times,'—','—','미확정','—',f'확인 필요: {e}')
             iid=key[0]+'|'+key[1];tags=('holiday',) if special else ()
             self.review_rows[iid]=(values,tags)
             needed+=int(pending)
@@ -838,6 +858,7 @@ class App(tk.Tk):
             if self.review_filter.get()=='확인 필요' and not pending:continue
             if self.review_filter.get()=='정상·확인 완료' and pending:continue
             self.tree.insert('', 'end',iid=iid,values=values,tags=tags)
+            widen_review_times(self.tree,values,2)
         self.review_count.set(f'전체 {len(self.groups)}건 · 확인 필요 {needed}건 · 표시 {len(self.tree.get_children())}건')
         if self.parse_errors:self.status.set(f'시간외 자료 {len(self.parse_errors)}건을 읽지 못했습니다. 원본을 확인하세요. 첫 오류: {self.parse_errors[0]}')
 
@@ -854,19 +875,22 @@ class App(tk.Tk):
         ttk.Label(panel,textvariable=summary,wraplength=950,justify='left').pack(anchor='w',pady=(12,4))
         ttk.Label(panel,textvariable=note,style='Muted.TLabel',wraplength=950).pack(anchor='w',pady=(0,10))
         box=ttk.Frame(panel);box.pack(fill='both',expand=True)
-        columns=('day','gross','break','time','state')
+        columns=('day','start','end','clock_in','clock_out','gross','break','accepted','time','state')
         tree=ttk.Treeview(box,columns=columns,show='headings',selectmode='browse')
-        for c,t,w in [('day','근무일',180),('gross','겹친 시간',100),('break','공제',80),('time','가산율별 인정시간',240),('state','검토 상태',300)]:
-            tree.heading(c,text=t);tree.column(c,width=w,stretch=c=='state',anchor='w')
+        for c,t,w in [('day','근무일',170),('start','신청 시작',120),('end','신청 종료',120),('clock_in','출근',120),('clock_out','퇴근',120),('gross','인정 전',80),('break','자동 공제',85),('accepted','인정시간',85),('time','가산율별 인정시간',190),('state','검토 상태',260)]:
+            tree.heading(c,text=t);tree.column(c,width=w,stretch=False,anchor='w')
         tree.tag_configure('holiday',foreground='#b42318')
-        bar=ttk.Scrollbar(box,orient='vertical',command=tree.yview);tree.configure(yscrollcommand=bar.set)
-        tree.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
+        bar=ttk.Scrollbar(box,orient='vertical',command=tree.yview)
+        horizontal=ttk.Scrollbar(box,orient='horizontal',command=tree.xview)
+        tree.configure(yscrollcommand=bar.set,xscrollcommand=horizontal.set)
+        horizontal.pack(side='bottom',fill='x');bar.pack(side='right',fill='y');tree.pack(side='left',fill='both',expand=True)
         reverse=[False]
         def populate():
             tree.delete(*tree.get_children())
             for iid,(values,tags) in self.review_rows.items():
                 if iid.split('|',1)[1]!=name:continue
-                tree.insert('', 'end',iid=iid,values=(values[0],*values[2:]),tags=tags)
+                row=(values[0],*values[2:]);tree.insert('', 'end',iid=iid,values=row,tags=tags)
+                widen_review_times(tree,row,1)
             try:
                 try: paydate=date.fromisoformat(self.pay_date.get().strip())
                 except ValueError: paydate=date.fromisoformat(self.store.period+'-01')
