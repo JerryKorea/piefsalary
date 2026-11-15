@@ -265,7 +265,7 @@ class MonthCalculationTests(unittest.TestCase):
             self.assertEqual(sum(deducted.values()),result['deduct'])
             self.assertIn('시간외근무수당',earned)
             self.assertIn('소득세',deducted)
-    def test_attention_is_exportable_but_special_meal_still_blocks(self):
+    def test_attention_is_exportable_and_variable_meal_is_allowed(self):
         from piefsalary.calculation import calculate_month
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             s=self._store(tmp,stack);row=s.rows('overtime')[0][1];row[8]=None
@@ -275,10 +275,27 @@ class MonthCalculationTests(unittest.TestCase):
             s.set_pref('day:2026-10-12:가상직원',{'reviewed':True})
             self.assertTrue(calculate_month(s,date(2026,11,20))['ready'])
             s.set_pref('payedit:2026-11:가상직원',{'정액급식비':200000})
-            self.assertFalse(calculate_month(s,date(2026,11,20))['ready'])
+            self.assertTrue(calculate_month(s,date(2026,11,20))['ready'])
             s.set_pref('payedit:2026-11:가상직원',{'정액급식비':200000,'비과세급식비':200000})
             result=calculate_month(s,date(2026,11,20))
             self.assertTrue(result['ready']);self.assertEqual(result['employees'][0]['ordinary_meal'],160000)
+    def test_prorated_meal_uses_actual_amount_for_tax_exemption(self):
+        from piefsalary.calculation import calculate_month
+        from piefsalary.tax import withholding
+        for meal in (0,80000,160000,180000,200000,220000):
+            with self.subTest(meal=meal), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+                s=self._store(tmp,stack);s.set_pref('payedit:2026-11:가상직원',{'정액급식비':meal})
+                result=calculate_month(s,date(2026,11,20));self.assertTrue(result['ready'],result)
+                employee=result['employees'][0];self.assertEqual(employee['earnings']['정액급식비'],meal)
+                expected=withholding(employee['gross']-min(meal,200000),date(2026,11,20))
+                self.assertEqual(employee['deductions']['소득세'],expected['소득세'])
+                self.assertEqual(employee['deductions']['지방소득세'],expected['지방소득세'])
+    def test_invalid_manual_meal_exemption_still_blocks(self):
+        from piefsalary.calculation import calculate_month
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=self._store(tmp,stack);s.set_pref('payedit:2026-11:가상직원',{'정액급식비':80000,'비과세급식비':160000})
+            result=calculate_month(s,date(2026,11,20));self.assertFalse(result['ready'])
+            self.assertTrue(any('비과세 급식비는 지급액 이하' in issue for issue in result['employees'][0]['issues']))
     def test_cautions_and_blocking_discrepancies(self):
         from piefsalary.calculation import calculate_month
         from piefsalary.delivery import make_payslip

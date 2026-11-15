@@ -96,9 +96,7 @@ def calculate_month(store,pay_date):
         earned={}
         for label,index in PAY_FIELDS:
             raw=edits.get(label,row[index]);earned[label]=amount(raw,label,errors,required=label in ('기본급','정액급식비'))
-        if earned['정액급식비']!=160000 and '비과세급식비' not in edits:
-            errors.append('급식비가 월 기본액 160,000원과 다릅니다. 비과세 적용액을 확인하세요.')
-        meal_exempt=amount(edits.get('비과세급식비',160000),'비과세 급식비',errors)
+        meal_exempt=amount(edits.get('비과세급식비',min(earned['정액급식비'],200000)),'비과세 급식비',errors)
         if meal_exempt<0 or meal_exempt>earned['정액급식비'] or meal_exempt>200000:
             errors.append('비과세 급식비는 지급액 이하이며 200,000원을 넘을 수 없습니다.')
         meal_ordinary=amount(edits.get('통상급식비',min(160000,earned['정액급식비'])),'통상급식비',errors)
