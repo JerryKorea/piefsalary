@@ -93,6 +93,23 @@ class GuiTests(unittest.TestCase):
         from piefsalary.app import premium_label
         self.assertEqual([premium_label(rate) for rate in (100,150,200,250)],['+0%','+50%','+100%','+150%'])
 
+    def test_existing_accounts_import_immediately_and_show_count(self):
+        from openpyxl import Workbook
+        from piefsalary.contacts import ContactBook
+        class Protector:
+            def protect(self,value):return b'test:'+value[::-1]
+            def unprotect(self,value):return value[5:][::-1]
+        store=self.app.store;self.app.contacts=ContactBook(store,Protector())
+        wb=Workbook();ws=wb.active;ws.title='붙임5. 채주별급여지급내역'
+        for row,name,amount,bank,number in [(4,'가상직원',800000,'은행A','111-222'),(5,None,200000,'은행B','333-444')]:
+            ws.cell(row,1,name);ws.cell(row,4,amount);ws.cell(row,5,bank);ws.cell(row,6,number)
+        store.template_path().parent.mkdir(parents=True,exist_ok=True);wb.save(store.template_path());wb.close()
+        with patch('piefsalary.app.messagebox.showinfo') as info, patch('piefsalary.app.messagebox.showwarning') as warning:
+            self.app.preview_accounts()
+        info.assert_called_once();warning.assert_not_called()
+        self.assertEqual(self.app.contacts.read('가상직원')['accounts'][1]['amount'],200000)
+        self.assertEqual(self.app.contact_tree.item(self.app.contact_tree.get_children()[0],'values')[3],'2개')
+
     def test_record_inclusion_checkbox_matches_effect(self):
         import tkinter as tk
         s=self.app.store;row=s.rows('overtime')[0][1]

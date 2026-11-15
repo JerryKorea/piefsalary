@@ -7,6 +7,7 @@ from collections import Counter
 from datetime import date, datetime
 from openpyxl import load_workbook
 from .transfers import validate_accounts
+from .account_import import parse_account_rows
 
 
 def validate_email(value):
@@ -82,40 +83,41 @@ class ContactBook:
         secret=self.protector.protect(json.dumps(contact,ensure_ascii=False).encode('utf-8'))
         with self.store.db:self.store.db.execute('INSERT OR REPLACE INTO contacts VALUES (?,?)',(name,secret))
 
-    def template_account_candidates(self):
+    def import_template_accounts(self):
+        """기존 계좌를 보존하면서 식별 가능한 대장 계좌와 분할액을 저장한다."""
         path=self.store.template_path()
         if not path.exists():raise ValueError('현재 급여월의 급여 기본값 파일이 없습니다.')
-        payroll=Counter(str(row[2]).strip() for _,row in self.store.rows('payroll'))
+        payroll=[str(row[2]).strip() for _,row in self.store.rows('payroll')]
         workbook=load_workbook(path,read_only=True,data_only=True)
         try:
             if '붙임5. 채주별급여지급내역' not in workbook.sheetnames:
                 raise ValueError('채주별 급여 지급내역 시트를 찾을 수 없습니다.')
-            ws=workbook['붙임5. 채주별급여지급내역'];found={};occurrences=Counter();last_name=None
-            for row in ws.iter_rows(min_row=4,max_row=45,max_col=7,values_only=True):
-                name=str(row[0]).strip() if row[0] else None
-                if name:last_name=name
-                elif row[4] and row[5]:name=last_name
-                if not name or name not in payroll or payroll[name]!=1:continue
-                occurrences[name]+=1
-                if not row[4] or not isinstance(row[5],str):continue
-                try:candidate=validate_accounts([{'bank':str(row[4]),'number':row[5],'amount':None}])[0]
-                except ValueError:continue
-                found.setdefault(name,[]).append(candidate)
+            ws=workbook['붙임5. 채주별급여지급내역']
+            candidates,issues=parse_account_rows(enumerate(ws.iter_rows(min_row=4,max_row=10000,max_col=7,values_only=True),4),payroll)
         finally:workbook.close()
-        candidates={name:values[0] for name,values in found.items() if occurrences[name]==1 and len(values)==1 and not self.read(name).get('accounts')}
-        skipped=[name for name,count in occurrences.items() if count>1]
-        return candidates,skipped
-
-    def import_single_accounts(self,candidates):
-        pending=[]
-        for name,candidate in candidates.items():
+        pending=[];created=0;merged=0;unchanged=0
+        def identity(account):return (account['bank'].strip(),account['number'].replace('-',''))
+        for name,source in candidates.items():
             contact=self.read(name)
-            if contact.get('accounts'):raise ValueError(f'{name}: 기존 계좌가 있어 덮어쓰지 않습니다.')
-            contact['accounts']=validate_accounts([candidate])
+            prior=contact.get('accounts') or []
+            if prior:
+                try:prior=validate_accounts(prior)
+                except ValueError:issues[name]='저장된 계좌 설정 확인';continue
+                old={identity(a):a for a in prior};incoming={identity(a):a for a in source}
+                prior_primary=next(a for a in prior if a['amount'] is None)
+                if identity(prior_primary)!=identity(source[0]) or not set(old).issubset(incoming):
+                    issues[name]='기존 계좌와 대장 계좌가 일치하지 않음';continue
+                additions=[a for a in source if identity(a) not in old]
+                if not additions:unchanged+=1;continue
+                combined=[prior_primary]+[a for a in prior if a is not prior_primary]+additions
+                if len(combined)>3:issues[name]='계좌가 세 개를 초과함';continue
+                contact['accounts']=validate_accounts(combined);merged+=1
+            else:
+                contact['accounts']=validate_accounts(source);created+=1
             payload=self.protector.protect(json.dumps(contact,ensure_ascii=False).encode('utf-8'))
             pending.append((name,payload))
         with self.store.db:self.store.db.executemany('INSERT OR REPLACE INTO contacts VALUES (?,?)',pending)
-        return len(pending)
+        return {'created':created,'merged':merged,'unchanged':unchanged,'issues':issues}
     def import_excel(self,path):
         workbook=load_workbook(path,read_only=True,data_only=True)
         try:

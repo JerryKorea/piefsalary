@@ -486,7 +486,7 @@ class OvertimeOverridesTests(unittest.TestCase):
         self.assertTrue(bad['blocked']);self.assertFalse(bad['buckets'])
 
 class AccountImportTests(unittest.TestCase):
-    def test_import_only_unambiguous_single_accounts(self):
+    def test_imports_multiple_accounts_and_preserves_conflicts(self):
         from openpyxl import Workbook
         from piefsalary.contacts import ContactBook
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
@@ -494,13 +494,34 @@ class AccountImportTests(unittest.TestCase):
             wb=Workbook();ws=wb.active;ws.title='붙임5. 채주별급여지급내역'
             for row,name,bank,num in [(4,'직원A','은행A','111-222'),(5,'직원B','은행B','333-444'),(6,'직원B','은행C','555-666'),(7,'직원C','은행A','777-888')]:
                 ws.cell(row,1,name);ws.cell(row,5,bank);ws.cell(row,6,num)
+            ws.cell(6,4,200000)
             s.template_path().parent.mkdir(parents=True,exist_ok=True);wb.save(s.template_path())
             book=ContactBook(s,ContactsTests.FakeProtector());book.save_accounts('직원C',[{'bank':'은행A','number':'999-000','amount':None}])
-            candidates,skipped=book.template_account_candidates()
-            self.assertEqual(set(candidates),{'직원A'});self.assertEqual(skipped,['직원B'])
-            self.assertEqual(book.import_single_accounts(candidates),1)
+            result=book.import_template_accounts()
+            self.assertEqual(result['created'],2);self.assertIn('직원C',result['issues'])
             self.assertEqual(book.read('직원A')['accounts'][0]['number'],'111-222')
+            self.assertEqual([a['amount'] for a in book.read('직원B')['accounts']],[None,200000])
+            from piefsalary.transfers import allocate
+            self.assertEqual([a['amount'] for a in allocate(1000000,book.read('직원B')['accounts'])],[800000,200000])
             self.assertEqual(book.read('직원C')['accounts'][0]['number'],'999-000')
+    def test_merge_new_account_and_preserve_edited_amounts(self):
+        from openpyxl import Workbook
+        from piefsalary.contacts import ContactBook
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=managed_store(tmp,stack);s.replace('payroll','demo.xlsx',[(3,['정규직','팀','직원A'])])
+            wb=Workbook();ws=wb.active;ws.title='붙임5. 채주별급여지급내역'
+            for row,name,amount,bank,num in [(4,'직원A',800000,'은행A','111-222'),(5,None,200000,'은행B','333-444')]:
+                ws.cell(row,1,name);ws.cell(row,4,amount);ws.cell(row,5,bank);ws.cell(row,6,num)
+            s.template_path().parent.mkdir(parents=True,exist_ok=True);wb.save(s.template_path());wb.close()
+            book=ContactBook(s,ContactsTests.FakeProtector());book.save_accounts('직원A',[{'bank':'은행A','number':'111-222','amount':None}])
+            result=book.import_template_accounts();self.assertEqual(result['merged'],1)
+            self.assertEqual(book.read('직원A')['accounts'][1]['amount'],200000)
+            original_period=s.period;s.set_period('2030-01' if original_period!='2030-01' else '2030-02',carry_payroll=False)
+            self.assertEqual(book.read('직원A')['accounts'][1]['amount'],200000)
+            s.set_period(original_period,carry_payroll=False)
+            book.save_accounts('직원A',[{'bank':'은행A','number':'111-222','amount':None},{'bank':'은행B','number':'333-444','amount':100000}])
+            result=book.import_template_accounts();self.assertEqual(result['unchanged'],1)
+            self.assertEqual(book.read('직원A')['accounts'][1]['amount'],100000)
 
 class ReimportSafetyTests(unittest.TestCase):
     def test_reimport_discards_old_review_and_only_relevant_insurance_edits(self):

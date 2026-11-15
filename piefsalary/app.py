@@ -413,8 +413,8 @@ class App(tk.Tk):
         ttk.Label(self.recipients,text='급여명세서 수신자',style='Heading.TLabel').pack(anchor='w')
         ttk.Label(self.recipients,text='엑셀 첫 행에 성명과 이메일 또는 생년월일 열을 입력하세요. 생년월일은 화면에 표시하지 않습니다.',style='Muted.TLabel').pack(anchor='w',pady=(5,12))
         box=ttk.Frame(self.recipients)
-        self.contact_tree=ttk.Treeview(box,columns=('name','email','birth'),show='headings')
-        for c,t,w in [('name','성명',150),('email','이메일 주소',360),('birth','생년월일',180)]:
+        self.contact_tree=ttk.Treeview(box,columns=('name','email','birth','accounts'),show='headings')
+        for c,t,w in [('name','성명',150),('email','이메일 주소',300),('birth','생년월일',140),('accounts','지급 계좌',140)]:
             self.contact_tree.heading(c,text=t);self.contact_tree.column(c,width=w,stretch=c=='email')
         bar=ttk.Scrollbar(box,orient='vertical',command=self.contact_tree.yview);self.contact_tree.configure(yscrollcommand=bar.set)
         self.contact_tree.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
@@ -715,25 +715,17 @@ class App(tk.Tk):
         except Exception as e:messagebox.showerror('수신자 자료 확인',str(e))
 
     def preview_accounts(self):
-        try:candidates,skipped=self.contacts.template_account_candidates()
-        except Exception as e:messagebox.showerror('계좌 가져오기',str(e));return
-        if not candidates:
-            messagebox.showinfo('계좌 가져오기','새로 가져올 단일 계좌가 없습니다. 분할 계좌나 누락 계좌는 직접 등록하세요.');return
-        win=tk.Toplevel(self);win.title('기존 급여대장 계좌 검토');win.geometry('700x480');win.transient(self);win.grab_set()
-        frame=ttk.Frame(win,padding=18);frame.pack(fill='both',expand=True)
-        ttk.Label(frame,text=f'가져올 단일 계좌 {len(candidates)}건',style='Heading.TLabel').pack(anchor='w')
-        note='기존에 저장한 계좌는 유지합니다. 분할 지급이 있는 직원은 직접 등록하세요.'
-        if skipped:note+=' 분할·중복 행: '+', '.join(skipped[:8])
-        ttk.Label(frame,text=note,style='Muted.TLabel',wraplength=650).pack(anchor='w',pady=(6,12))
-        tree=ttk.Treeview(frame,columns=('name','bank','number'),show='headings')
-        for key,label in [('name','성명'),('bank','은행'),('number','계좌번호')]:tree.heading(key,text=label)
-        for name,a in candidates.items():tree.insert('','end',values=(name,a['bank'],a['number']))
-        tree.pack(fill='both',expand=True)
-        def save():
-            try:
-                count=self.contacts.import_single_accounts(candidates);win.destroy();self.status.set(f'기존 대장 계좌 {count}건을 저장했습니다.')
-            except Exception as e:messagebox.showerror('계좌 가져오기 실패',str(e),parent=win)
-        ttk.Button(frame,text='검토한 계좌 저장',command=save).pack(anchor='e',pady=(12,0))
+        try:
+            result=self.contacts.import_template_accounts();self.refresh_contacts()
+            text=(f"신규 등록 {result['created']}명 · 추가 계좌 등록 {result['merged']}명 · 기존 설정 유지 {result['unchanged']}명\n"
+                  '분할 지급액은 기존 대장의 금액으로 등록되며, 선택 직원 지급 계좌에서 변경할 수 있습니다.')
+            if result['issues']:
+                details='\n'.join(f'{name}: {reason}' for name,reason in sorted(result['issues'].items()))
+                text+='\n\n직접 확인이 필요한 직원\n'+details
+                messagebox.showwarning('계좌 가져오기 완료',text,parent=self)
+            else:messagebox.showinfo('계좌 가져오기 완료',text,parent=self)
+            self.status.set('기존 급여대장의 계좌 가져오기를 완료했습니다.')
+        except Exception as e:messagebox.showerror('계좌 가져오기 실패',str(e))
 
     def edit_contact(self):
         selected=self.contact_tree.selection()
@@ -798,9 +790,10 @@ class App(tk.Tk):
             name=str(row[2]).strip()
             try:
                 contact=self.contacts.read(name)
-                self.contact_tree.insert('','end',values=(name,contact.get('email') or '미등록','등록됨' if contact.get('birth') else '미등록'))
+                accounts=contact.get('accounts') or []
+                self.contact_tree.insert('','end',values=(name,contact.get('email') or '미등록','등록됨' if contact.get('birth') else '미등록',f'{len(accounts)}개' if accounts else '미등록'))
             except Exception:
-                self.contact_tree.insert('','end',values=(name,'읽기 실패','읽기 실패'))
+                self.contact_tree.insert('','end',values=(name,'읽기 실패','읽기 실패','읽기 실패'))
 
     def edit_ratio(self):
         choice=self.staff_tree.selection()
