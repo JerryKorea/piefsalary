@@ -49,6 +49,13 @@ jobs:
           $app = Get-Process -Name PIEFSalary -ErrorAction SilentlyContinue
           if (!$app) { throw 'Updated application did not start' }
           $app | Stop-Process -Force
+          $app | ForEach-Object { $_.WaitForExit() }
+          $failed = Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',"`"$pwd/update-smoke.ps1`"",'-ParentPid','99999999','-Setup',"`"$pwd/missing-setup.exe`"",'-AppExe',"`"$exe`"",'-Backup',"`"$pwd/failed-update-backup`"",'-NoDialog' -PassThru
+          if (!$failed.WaitForExit(120000)) { Stop-Process -Id $failed.Id -Force; throw 'Failed-update helper timed out' }
+          $marker = Join-Path $env:LOCALAPPDATA 'PIEFSalary/update-install-result.txt'
+          if ($failed.ExitCode -eq 0 -or !(Test-Path $exe) -or !(Test-Path $marker) -or (Get-Content -Raw $marker).Trim() -ne 'UPDATE_INSTALL_FAILED') { throw 'Failed update was not recorded or restored' }
+          if ((Get-Content -Raw $sentinel).Trim() -ne 'local data preserved') { throw 'Failed update changed local data' }
+          Remove-Item -LiteralPath $marker -Force
       - uses: actions/upload-artifact@v4
         with:
           name: pief-windows-installer

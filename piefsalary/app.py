@@ -22,6 +22,7 @@ from .delivery import GmailSettings,make_payslip,send_one
 from .backup import create_backup,restore_backup
 from .calendar_kr import override_from_config, holiday_name
 from .update import UpdateSettings, GithubUpdates, current_build, launch_installer
+from .diagnostics import Diagnostics
 
 LABELS={'payroll':'급여 기본값','overtime':'시간외근무','health':'건강·장기요양보험','pension':'국민연금','employment':'고용보험'}
 
@@ -70,7 +71,7 @@ class App(tk.Tk):
         super().__init__()
         self.title('급여 업무 도구 · 개발 중')
         self.geometry('1180x760'); self.minsize(900, 620)
-        self.store=Store(); self.contacts=ContactBook(self.store);self.gmail=GmailSettings(self.store); self.groups={}; self.parse_errors=[];self.calculation=None;self.calculation_date=None
+        self.store=Store(); self.contacts=ContactBook(self.store);self.gmail=GmailSettings(self.store);self.diagnostics=Diagnostics(self.store.path); self.groups={}; self.parse_errors=[];self.calculation=None;self.calculation_date=None
         self.configure(bg=CANVAS)
         self.create_style(); self.build();self.store.on_change=self.invalidate_calculation;self.refresh()
         self.after(3000,self.auto_check_updates)
@@ -120,6 +121,7 @@ class App(tk.Tk):
         ttk.Label(identity,text='자료 등록과 시간외 검토 · 저장된 내용은 이 PC에서 다시 불러옵니다',style='HeaderMuted.TLabel').pack(anchor='w',pady=(3,0))
         self.header_period=ttk.Label(header,text='',style='Period.TLabel');self.header_period.pack(side='right',anchor='s',pady=(0,3))
         ttk.Button(header,text='업데이트 확인',command=self.check_updates).pack(side='right',padx=(0,12))
+        ttk.Button(header,text='진단 파일 저장',command=self.export_diagnostics).pack(side='right',padx=(0,8))
         self.tabs=ttk.Notebook(wrap);self.tabs.pack(fill='both',expand=True)
         self.home=ttk.Frame(self.tabs,padding=18);self.review=ttk.Frame(self.tabs,padding=18);self.insurance=ttk.Frame(self.tabs,padding=18);self.staff=ttk.Frame(self.tabs,padding=18);self.recipients=ttk.Frame(self.tabs,padding=18);self.summary=ttk.Frame(self.tabs,padding=18)
         self.tabs.add(self.home,text='자료 등록');self.tabs.add(self.review,text='시간외 검토');self.tabs.add(self.insurance,text='보험 대조');self.tabs.add(self.staff,text='직원 설정');self.tabs.add(self.summary,text='급여 계산');self.tabs.add(self.recipients,text='명세서 수신자')
@@ -164,7 +166,16 @@ class App(tk.Tk):
         try:
             if token.strip():settings.save(token);messagebox.showinfo('설정 완료','업데이트 연결을 저장했습니다.',parent=self)
             else:settings.clear();messagebox.showinfo('설정 완료','업데이트 연결을 삭제했습니다.',parent=self)
-        except Exception as e:messagebox.showerror('설정 확인',str(e),parent=self)
+        except Exception as e:self.diagnostics.record('update_check',e);messagebox.showerror('설정 확인',str(e),parent=self)
+
+    def export_diagnostics(self):
+        path=filedialog.asksaveasfilename(title='진단 파일 저장',defaultextension='.json',initialfile='급여프로그램_진단.json',filetypes=[('진단 파일','*.json')],parent=self)
+        if not path:return
+        try:
+            self.diagnostics.write(path,self.store,self.pay_date.get())
+            messagebox.showinfo('진단 파일 저장','진단 파일을 저장했습니다. 직원 이름, 급여액, 계좌, 이메일, 생년월일과 토큰은 포함하지 않습니다. 저장한 파일을 확인을 도와줄 사람에게 직접 전달하세요.',parent=self)
+        except Exception:
+            messagebox.showerror('진단 파일 저장 실패','파일을 저장하지 못했습니다. 저장 위치의 권한과 남은 공간을 확인하세요.',parent=self)
 
     def auto_check_updates(self):
         if os.name!='nt' or not getattr(__import__('sys'),'frozen',False):return
@@ -221,9 +232,11 @@ class App(tk.Tk):
             return
         try:token=UpdateSettings(self.store).read()
         except Exception:
+            self.diagnostics.record('update_check','업데이트 연결 설정 오류')
             if not quiet:messagebox.showerror('업데이트 확인','업데이트 연결을 읽지 못했습니다. 연결 설정을 다시 입력하세요.',parent=self)
             return
         if not token:
+            if not quiet:self.diagnostics.record('update_check','업데이트 연결 설정 없음')
             if not quiet:messagebox.showinfo('업데이트 확인','자료 등록 화면에서 업데이트 연결 설정을 먼저 완료하세요.',parent=self)
             return
         if getattr(self,'_updating',False):
@@ -231,6 +244,7 @@ class App(tk.Tk):
             return
         dialog,progress=self._update_progress_window('업데이트 확인','새 버전을 확인하고 있습니다…') if not quiet else (None,None)
         def checked(ok,value):
+            if not ok:self.diagnostics.record('update_check',value)
             if dialog:
                 if not dialog.winfo_exists():return
                 dialog.destroy()
@@ -238,6 +252,7 @@ class App(tk.Tk):
                 if not quiet:messagebox.showerror('업데이트 확인',value,parent=self)
                 return
             if value is None:
+                if not quiet:self.diagnostics.record('update_check','설치 파일을 찾지 못했습니다')
                 if not quiet:messagebox.showwarning('업데이트 확인','사용 가능한 설치 파일을 찾지 못했습니다. 나중에 다시 확인하거나 관리자에게 문의하세요.',parent=self)
                 return
             if value['run_number']<=current_build():
@@ -246,13 +261,14 @@ class App(tk.Tk):
             if not messagebox.askyesno('업데이트','새 버전이 있습니다. 지금 내려받아 설치할까요?\n진행 중인 입력을 저장한 뒤 프로그램이 종료되고 다시 실행됩니다.',parent=self):return
             downloading,download_progress=self._update_progress_window('업데이트 다운로드','설치 파일을 준비하고 있습니다…')
             def downloaded(ok,path):
+                if not ok:self.diagnostics.record('update_download',path)
                 if not downloading.winfo_exists():return
                 downloading.destroy()
                 if not ok:messagebox.showerror('업데이트 실패',path,parent=self);return
                 try:
                     messagebox.showinfo('업데이트 설치','설치 준비가 완료되었습니다. 확인을 누르면 프로그램이 종료되고 설치 진행 창이 열립니다.',parent=self)
                     launch_installer(path);self.store.db.close();self.destroy()
-                except Exception as e:messagebox.showerror('업데이트 실패',str(e),parent=self)
+                except Exception as e:self.diagnostics.record('update_install',e);messagebox.showerror('업데이트 실패',str(e),parent=self)
             self._update_worker(lambda report:GithubUpdates(token).download(value,tempfile.mkdtemp(prefix='pief-download-'),progress=report),downloaded,download_progress)
         self._update_worker(lambda report:GithubUpdates(token).latest(progress=report),checked,progress)
 
@@ -265,7 +281,7 @@ class App(tk.Tk):
         if again is None:return
         if password!=again:messagebox.showerror('백업 확인','두 비밀번호가 다릅니다.');return
         try:create_backup(self.store,path,password);messagebox.showinfo('백업 완료','암호화 백업을 저장했습니다. 비밀번호를 안전한 곳에 보관하세요.')
-        except Exception as e:messagebox.showerror('백업 실패',str(e))
+        except Exception as e:self.diagnostics.record('backup',e);messagebox.showerror('백업 실패',str(e))
 
     def restore_data(self):
         path=filedialog.askopenfilename(title='백업 파일 선택',filetypes=[('급여자료 백업','*.pief')])
@@ -282,6 +298,7 @@ class App(tk.Tk):
             messagebox.showinfo('복원 완료','백업 자료를 복원했습니다. 기관별 설정을 적용하려면 프로그램을 다시 실행하세요.')
             self.store.db.close();self.destroy()
         except Exception as e:
+            self.diagnostics.record('restore',e)
             try:self.store.db.execute('SELECT 1')
             except Exception:
                 self.store=Store(folder);self.contacts=ContactBook(self.store);self.gmail=GmailSettings(self.store);self.store.on_change=self.invalidate_calculation
@@ -301,7 +318,7 @@ class App(tk.Tk):
             count=self.store.import_file(kind,path)
             self.status.set(f'{LABELS[kind]} {count}건을 저장했습니다.')
             self.refresh()
-        except Exception as e:messagebox.showerror('파일을 읽을 수 없습니다',str(e))
+        except Exception as e:self.diagnostics.record('import_'+kind,e);messagebox.showerror('파일을 읽을 수 없습니다',str(e))
 
     def build_review(self):
         top=ttk.Frame(self.review);top.pack(fill='x')
@@ -485,8 +502,8 @@ class App(tk.Tk):
             if not birth:raise ValueError('생년월일이 등록되지 않았습니다.')
             path=filedialog.asksaveasfilename(title='개인 명세서 저장',defaultextension='.pdf',initialfile=f'{result["period"]}_급여명세서.pdf',filetypes=[('PDF 문서','*.pdf')])
             if path:make_payslip(result,employee,paydate,birth,path);self.status.set('암호화된 개인 명세서를 저장했습니다.')
-        except (ValueError,StopIteration) as e:messagebox.showerror('명세서 생성 확인',str(e) or '직원을 찾을 수 없습니다.')
-        except Exception as e:messagebox.showerror('명세서 생성 실패',str(e))
+        except (ValueError,StopIteration) as e:self.diagnostics.record('payslip',e);messagebox.showerror('명세서 생성 확인',str(e) or '직원을 찾을 수 없습니다.')
+        except Exception as e:self.diagnostics.record('payslip',e);messagebox.showerror('명세서 생성 실패',str(e))
 
     def prepare_delivery(self):
         try:
@@ -509,7 +526,7 @@ class App(tk.Tk):
             if any(n>1 for n in addresses.values()):raise ValueError('같은 이메일 주소가 여러 직원에게 등록되어 있습니다. 수신자를 확인하세요.')
             temp=tempfile.TemporaryDirectory(prefix='pief-payslips-')
             self.generate_delivery_pdfs(result,paydate,pending,temp)
-        except Exception as e:messagebox.showerror('발송 준비 확인',str(e))
+        except Exception as e:self.diagnostics.record('delivery',e);messagebox.showerror('발송 준비 확인',str(e))
 
     def generate_delivery_pdfs(self,result,paydate,pending,temp):
         win=tk.Toplevel(self);win.title('명세서 준비');win.transient(self);win.grab_set()
@@ -531,7 +548,7 @@ class App(tk.Tk):
                 make_payslip(result,employee,paydate,birth,path);items.append((employee,email,birth,path))
                 win.after(1,lambda:step(i+1))
             except Exception as e:
-                temp.cleanup();win.destroy();messagebox.showerror('명세서 준비 실패',str(e))
+                self.diagnostics.record('delivery',e);temp.cleanup();win.destroy();messagebox.showerror('명세서 준비 실패',str(e))
         win.after(1,lambda:step(0))
 
     def delivery_preview(self,result,items,temp):
@@ -564,7 +581,7 @@ class App(tk.Tk):
                     send_one(self.gmail,result['period'],employee['name'],email,birth,path);state['done']+=1
                     win.after(1,lambda:step(i+1))
                 except Exception as e:
-                    messagebox.showerror('발송 중단',f'{state["done"]}명 발송 후 중단했습니다. 자동 재시도하지 않습니다.\n메일 서버의 실제 발송 내역을 확인하세요.\n{e}',parent=win);close()
+                    self.diagnostics.record('delivery',e);messagebox.showerror('발송 중단',f'{state["done"]}명 발송 후 중단했습니다. 자동 재시도하지 않습니다.\n메일 서버의 실제 발송 내역을 확인하세요.\n{e}',parent=win);close()
             win.after(1,lambda:step(0))
         def cancel():
             if state['sending']:state['cancelled']=True
@@ -641,7 +658,7 @@ class App(tk.Tk):
             export_payroll(self.store.template_path(),path,result,accounts)
             self.status.set('급여대장을 저장했습니다. 실제 지급 전 결과 검증이 필요합니다.')
             messagebox.showinfo('저장 완료','급여대장을 저장했습니다. 실제 지급 전 결과를 검증하세요.')
-        except Exception as e:messagebox.showerror('급여대장 저장 실패',str(e))
+        except Exception as e:self.diagnostics.record('payroll_export',e);messagebox.showerror('급여대장 저장 실패',str(e))
 
     def refresh_calculation(self):
         try:
@@ -663,7 +680,8 @@ class App(tk.Tk):
             if attention_count:msg+=f' · 시간외 주의 {attention_count}건'
             if result['issues']:msg+=' / '+' / '.join(result['issues'][:2])
             self.summary_status.set(f"{msg}   지급 {result['gross']:,}원 · 공제 {result['deduct']:,}원 · 차인 {result['net']:,}원")
-        except ValueError as e:messagebox.showerror('급여 계산 확인',str(e))
+        except ValueError as e:self.diagnostics.record('calculation',e);messagebox.showerror('급여 계산 확인',str(e))
+        except Exception as e:self.diagnostics.record('calculation',e);messagebox.showerror('급여 계산 실패','급여 계산을 완료하지 못했습니다. 진단 파일을 저장해 확인하세요.')
 
     def edit_pay(self):
         selected=self.pay_tree.selection()

@@ -133,3 +133,15 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(font.nametofont('TkDefaultFont').cget('family'), UI_FONT)
         if os.name == 'nt':
             self.assertEqual(font.nametofont('TkDefaultFont').actual('family'), UI_FONT)
+
+    def test_save_diagnostic_without_personal_details(self):
+        import json
+        path=Path(self.tmp.name)/'diagnostics.json'
+        self.app.diagnostics.record('payroll_export',ValueError('가상직원: 계좌 111-222'))
+        with patch('piefsalary.app.filedialog.asksaveasfilename',return_value=str(path)), patch('piefsalary.app.messagebox.showinfo') as info:
+            self.app.export_diagnostics()
+        text=path.read_text(encoding='utf-8');report=json.loads(text)
+        self.assertNotIn('가상직원',text);self.assertNotIn('111-222',text)
+        self.assertEqual(report['events'][-1]['reason'],'ACCOUNT_REVIEW')
+        self.assertEqual(report['calculation']['state'],'ready')
+        info.assert_called_once()

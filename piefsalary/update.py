@@ -117,6 +117,7 @@ class GithubUpdates:
 UPDATER_SCRIPT=r'''
 param([int]$ParentPid,[string]$Setup,[string]$AppExe,[string]$Backup,[switch]$NoDialog)
 $ErrorActionPreference = 'Stop'
+$marker = Join-Path $env:LOCALAPPDATA 'PIEFSalary/update-install-result.txt'
 try {
   Wait-Process -Id $ParentPid -ErrorAction SilentlyContinue
   $appDir = Split-Path -Parent $AppExe
@@ -125,11 +126,13 @@ try {
   $p = Start-Process -FilePath $Setup -ArgumentList $mode,'/SUPPRESSMSGBOXES','/NORESTART','/SP-' -PassThru -Wait
   if ($p.ExitCode -ne 0) { throw "Installer exit code: $($p.ExitCode)" }
   Start-Process -FilePath $AppExe
+  Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath $Backup -Recurse -Force -ErrorAction SilentlyContinue
 } catch {
   if (Test-Path -LiteralPath $Backup) {
     Copy-Item -Path (Join-Path $Backup '*') -Destination (Split-Path -Parent $AppExe) -Recurse -Force -ErrorAction SilentlyContinue
   }
+  Set-Content -LiteralPath $marker -Value 'UPDATE_INSTALL_FAILED' -Encoding ASCII -ErrorAction SilentlyContinue
   if (!$NoDialog) {
     Add-Type -AssemblyName System.Windows.Forms
     [System.Windows.Forms.MessageBox]::Show('업데이트하지 못했습니다. 기존 프로그램을 다시 실행해 주세요.','급여 업무 도구') | Out-Null
