@@ -15,6 +15,7 @@ from .storage import Store
 from .overtime import calculate_day, minute, parse_times, EXCLUDED
 from .insurance import reconcile, extract
 from .contacts import ContactBook,validate_email,birth_six
+from .contact_template import create_contact_template
 from .calculation import calculate_month, component_totals, overtime_records, warning_level, PAY_FIELDS, INS_FIELDS
 from .transfers import allocate
 from .excel_export import export_payroll
@@ -410,8 +411,10 @@ class App(tk.Tk):
         self.ins_tree.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
 
     def build_recipients(self):
-        ttk.Label(self.recipients,text='급여명세서 수신자',style='Heading.TLabel').pack(anchor='w')
-        ttk.Label(self.recipients,text='엑셀 첫 행에 성명과 이메일 또는 생년월일 열을 입력하세요. 생년월일은 화면에 표시하지 않습니다.',style='Muted.TLabel').pack(anchor='w',pady=(5,12))
+        heading=ttk.Frame(self.recipients);heading.pack(fill='x')
+        ttk.Label(heading,text='급여명세서 수신자',style='Heading.TLabel').pack(side='left')
+        ttk.Button(heading,text='수신자 엑셀 양식 다운로드',command=self.save_contact_template).pack(side='right')
+        ttk.Label(self.recipients,text='양식을 내려받아 성명과 이메일 또는 생년월일을 작성한 후 가져오세요. 생년월일은 화면에 표시하지 않습니다.',style='Muted.TLabel',wraplength=800).pack(anchor='w',pady=(5,12))
         box=ttk.Frame(self.recipients)
         self.contact_tree=ttk.Treeview(box,columns=('name','email','birth','accounts'),show='headings')
         for c,t,w in [('name','성명',150),('email','이메일 주소',300),('birth','생년월일',140),('accounts','지급 계좌',140)]:
@@ -706,6 +709,15 @@ class App(tk.Tk):
                 win.destroy();self.refresh_calculation()
             except ValueError:messagebox.showerror('급여 항목 확인','금액은 정수 원 단위로 입력하세요.',parent=win)
         ttk.Button(p,text='저장',command=save).grid(row=2+(len(labels)+1)//2,column=3,sticky='e',pady=(14,0))
+
+    def save_contact_template(self):
+        path=filedialog.asksaveasfilename(title='수신자 등록 양식 저장',defaultextension='.xlsx',initialfile='급여명세서_수신자_등록_양식.xlsx',filetypes=[('Excel 통합 문서','*.xlsx')],parent=self)
+        if not path:return
+        try:
+            if Path(path).resolve()==self.store.template_path().resolve():raise ValueError('급여 기본자료와 다른 파일로 저장하세요.')
+            create_contact_template(path)
+            messagebox.showinfo('양식 저장 완료','빈 수신자 등록 양식을 저장했습니다. 파일의 작성 안내를 참고해 입력한 뒤 수신자 엑셀 가져오기를 눌러 주세요.',parent=self)
+        except Exception as e:messagebox.showerror('양식 저장 실패',str(e),parent=self)
 
     def import_contacts(self):
         path=filedialog.askopenfilename(title='수신자 엑셀 선택',filetypes=[('Excel 통합 문서','*.xlsx')])

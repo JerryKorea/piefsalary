@@ -162,3 +162,13 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(report['events'][-1]['reason'],'ACCOUNT_REVIEW')
         self.assertEqual(report['calculation']['state'],'ready')
         info.assert_called_once()
+
+    def test_save_contact_template_from_application(self):
+        from openpyxl import load_workbook
+        path=Path(self.tmp.name)/'recipient-template.xlsx'
+        with patch('piefsalary.app.filedialog.asksaveasfilename',return_value=str(path)), patch('piefsalary.app.messagebox.showinfo') as info:
+            self.app.save_contact_template()
+        wb=load_workbook(path,read_only=True)
+        try:self.assertEqual(wb.active.title,'수신자 입력');self.assertEqual(wb.active['A1'].value,'성명')
+        finally:wb.close()
+        info.assert_called_once()
