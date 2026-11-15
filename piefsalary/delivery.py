@@ -73,6 +73,8 @@ def _duration(n):
 def make_payslip(result,employee,pay_date,birth,destination):
     if not result.get('ready') or employee not in result['employees'] or employee['issues']:
         raise ValueError('급여 검토가 완료된 직원만 명세서를 생성할 수 있습니다.')
+    if any(not item.get('reviewed') for item in employee.get('attention',[])):
+        raise ValueError('이 직원의 시간외 주의사항을 확인한 후 명세서를 생성하세요.')
     password=birth_six(birth)
     detail=[]
     for rate,minutes in sorted(employee['buckets'].items()):

@@ -68,7 +68,7 @@ class GuiTests(unittest.TestCase):
     def test_review_filter_shows_only_needing_attention(self):
         self.app.refresh_review()
         self.assertIn('정상',self.app.tree.item('2026-10-12|가상직원','values')[-1])
-        self.app.review_filter.set('확인 필요');self.app.refresh_review()
+        self.app.review_filter.set('주의');self.app.refresh_review()
         self.assertFalse(self.app.tree.get_children())
         self.app.review_filter.set('전체');self.app.refresh_review()
         self.assertEqual(len(self.app.tree.get_children()),1)
@@ -87,11 +87,28 @@ class GuiTests(unittest.TestCase):
         self.app.refresh_review();row=self.app.tree.item(item,'values')
         self.assertEqual(row[2],'1: 18:00 / 2: 21:00')
         self.assertEqual(row[5],'1: 21:00 / 2: 누락')
-        self.assertIn('확인 필요',row[-1])
+        self.assertIn('주의',row[-1])
 
     def test_premium_labels_describe_only_extra_percentage(self):
         from piefsalary.app import premium_label
         self.assertEqual([premium_label(rate) for rate in (100,150,200,250)],['+0%','+50%','+100%','+150%'])
+
+    def test_record_inclusion_checkbox_matches_effect(self):
+        import tkinter as tk
+        s=self.app.store;row=s.rows('overtime')[0][1]
+        for raw_zero in (False,True):
+            row[13]='0분' if raw_zero else '2시간';s.replace('overtime','synthetic.xlsx',[(2,row)])
+            self.app.refresh_review();record=self.app.groups[('2026-10-12','가상직원')][0]
+            parent=tk.Toplevel(self.app);self.app.edit_record(parent,record);self.app.update()
+            win=parent.winfo_children()[-1];checks=[]
+            def visit(widget):
+                if widget.winfo_class()=='TCheckbutton':checks.append(widget)
+                for child in widget.winfo_children():visit(child)
+            visit(win);self.assertEqual(len(checks),1)
+            checkbox=checks[0];self.assertEqual(checkbox.cget('text'),'이 기록을 시간외수당 계산에 포함')
+            self.assertEqual('disabled' in checkbox.state(),not raw_zero)
+            self.assertEqual(str(self.app.getvar(checkbox.cget('variable'))),'0' if raw_zero else '1')
+            win.destroy();parent.destroy()
 
     def test_update_check_shows_progress_then_current_or_unavailable(self):
         import sys,types

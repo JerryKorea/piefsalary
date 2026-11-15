@@ -106,7 +106,9 @@ def calculate_day(records, *, holiday=None, breaks=None, include_zero=False, ded
             warnings.append(f'{r.number}: 원본 인정 0분, 지급 제외')
             continue
         interval, notes = r.interval()
-        warnings.extend(f'{r.number}: {v}' for v in notes)
+        for note in notes:
+            target=blocked if note=='퇴근시각이 신청 시작보다 이릅니다. 출퇴근 날짜를 확인하세요.' else warnings
+            target.append(f'{r.number}: {note}')
         if interval:
             intervals.append(interval)
     intervals.sort()
@@ -120,7 +122,7 @@ def calculate_day(records, *, holiday=None, breaks=None, include_zero=False, ded
     if holiday is None and records[0].day.year!=2026 and records[0].day.weekday()<5:
         blocked.append('해당 연도의 공휴일 자료가 없어 담당자가 근무일 구분을 확인해야 합니다.')
     if holiday is None and holiday_name(records[0].day)=='근로자의 날':
-        warnings.append('근로자의 날 적용 여부를 확인하세요.')
+        blocked.append('근로자의 날 적용 여부를 확인하세요.')
     if '새벽근무' in kinds:
         blocked.append('새벽근무 구분을 담당자가 확인해야 합니다.')
     if '휴일근무' in kinds and not is_holiday:

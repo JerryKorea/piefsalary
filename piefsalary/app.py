@@ -15,7 +15,7 @@ from .storage import Store
 from .overtime import calculate_day, minute, parse_times, EXCLUDED
 from .insurance import reconcile, extract
 from .contacts import ContactBook,validate_email,birth_six
-from .calculation import calculate_month, component_totals, overtime_records, PAY_FIELDS, INS_FIELDS
+from .calculation import calculate_month, component_totals, overtime_records, warning_level, PAY_FIELDS, INS_FIELDS
 from .transfers import allocate
 from .excel_export import export_payroll
 from .delivery import GmailSettings,make_payslip,send_one
@@ -308,7 +308,7 @@ class App(tk.Tk):
         ttk.Label(top,text='직원별 근무일 검토',style='Heading.TLabel').pack(side='left')
         ttk.Button(top,text='선택한 날짜 검토',command=self.edit_day).pack(side='right')
         ttk.Button(top,text='선택 직원 전체 검토',command=self.employee_review).pack(side='right',padx=(0,8))
-        ttk.Label(self.review,text='휴게는 자동 공제됩니다. 여러 신청은 번호별로 표시됩니다. 아래 가로 스크롤로 모든 항목을 볼 수 있습니다.',style='Muted.TLabel').pack(anchor='w',pady=(5,8))
+        ttk.Label(self.review,text='차단은 수정이 필요합니다. 주의·안내는 산출할 수 있으며, 주의사항은 급여대장에도 표시됩니다.',style='Muted.TLabel').pack(anchor='w',pady=(5,8))
         filters=ttk.Frame(self.review);filters.pack(fill='x',pady=(0,8))
         ttk.Label(filters,text='직원').pack(side='left')
         self.review_employee=tk.StringVar(value='전체 직원')
@@ -316,7 +316,7 @@ class App(tk.Tk):
         self.review_employee_box.pack(side='left',padx=(6,18))
         ttk.Label(filters,text='검토 상태').pack(side='left')
         self.review_filter=tk.StringVar(value='전체')
-        self.review_filter_box=ttk.Combobox(filters,textvariable=self.review_filter,values=('전체','확인 필요','정상·확인 완료'),state='readonly',width=16)
+        self.review_filter_box=ttk.Combobox(filters,textvariable=self.review_filter,values=('전체','차단','주의','안내·정상'),state='readonly',width=16)
         self.review_filter_box.pack(side='left',padx=(6,12))
         self.review_count=tk.StringVar(value='자료를 등록해 주세요.')
         ttk.Label(filters,textvariable=self.review_count,style='Muted.TLabel').pack(side='left')
@@ -656,9 +656,11 @@ class App(tk.Tk):
                 for label in order:tree.insert('','end',values=(label,f'{items[label]:,}'))
             self.pay_tree.delete(*self.pay_tree.get_children())
             for employee in result['employees']:
-                detail=' / '.join(employee['issues']) or '계산됨'
+                detail=' / '.join(employee['issues']) or (f"주의 {len(employee['attention'])}건" if employee['attention'] else '계산됨')
                 self.pay_tree.insert('','end',values=(employee['name'],f"{employee['gross']:,}",f"{employee['deduct']:,}",f"{employee['net']:,}",detail))
             msg='검토 필요' if not result['ready'] else '계산 완료 · 결과 검증 필요'
+            attention_count=sum(len(e['attention']) for e in result['employees'])
+            if attention_count:msg+=f' · 시간외 주의 {attention_count}건'
             if result['issues']:msg+=' / '+' / '.join(result['issues'][:2])
             self.summary_status.set(f"{msg}   지급 {result['gross']:,}원 · 공제 {result['deduct']:,}원 · 차인 {result['net']:,}원")
         except ValueError as e:messagebox.showerror('급여 계산 확인',str(e))
@@ -836,7 +838,7 @@ class App(tk.Tk):
 
     def refresh_review(self):
         self.tree.delete(*self.tree.get_children());self.groups,self.parse_errors=overtime_records(self.store)
-        self.review_rows={};needed=0
+        self.review_rows={};blocked_count=0;attention_count=0
         names=sorted({name for _,name in self.groups})
         self.review_employee_box['values']=('전체 직원',*names)
         if self.review_employee.get() not in ('전체 직원',*names):self.review_employee.set('전체 직원')
@@ -848,22 +850,26 @@ class App(tk.Tk):
             try:
                 breaks=[(minute(a),minute(b,end=True)) for a,b in cfg.get('breaks',[])] if cfg.get('breaks') else None
                 result=calculate_day(records,holiday=override_from_config(cfg),breaks=breaks,include_zero=cfg.get('include_zero',False),deduction_override=cfg.get('deduction_override'),buckets_override=cfg.get('buckets_override'))
-                pending=bool(result['blocked'] or (result['warnings'] and not cfg.get('reviewed',False)))
-                state=('확인 필요 · '+' / '.join(result['blocked'] or result['warnings'])) if pending else ('확인 완료' if result['warnings'] else '정상')
-                if key[1] in EXCLUDED:pending=False;state='수당 지급 제외'
+                unknown=[w for w in result['warnings'] if warning_level(w)=='미분류']
+                caution=[w for w in result['warnings'] if warning_level(w)=='주의']
+                info=[w for w in result['warnings'] if warning_level(w)=='안내']
+                category='차단' if result['blocked'] or unknown else ('주의' if caution else ('안내' if info else '정상'))
+                details=result['blocked'] or unknown or caution or info
+                state=category+(' · '+' / '.join(details) if details else '')
+                if key[1] in EXCLUDED:category='안내';state='수당 지급 제외'
                 t=' · '.join(f'{premium_label(x)} {n}분' for x,n in sorted(result['buckets'].items())) or '—'
                 accepted='미확정' if result['blocked'] else f"{sum(result['buckets'].values())}분"
                 values=(label,key[1],*times,f"{result['gross']}분",f"{result['break']}분",accepted,t,state)
-            except Exception as e:pending=True;values=(label,key[1],*times,'—','—','미확정','—',f'확인 필요: {e}')
+            except Exception as e:category='차단';values=(label,key[1],*times,'—','—','미확정','—',f'차단: {e}')
             iid=key[0]+'|'+key[1];tags=('holiday',) if special else ()
             self.review_rows[iid]=(values,tags)
-            needed+=int(pending)
+            blocked_count+=int(category=='차단');attention_count+=int(category=='주의')
             if self.review_employee.get() not in ('전체 직원',key[1]):continue
-            if self.review_filter.get()=='확인 필요' and not pending:continue
-            if self.review_filter.get()=='정상·확인 완료' and pending:continue
+            if self.review_filter.get() in ('차단','주의') and self.review_filter.get()!=category:continue
+            if self.review_filter.get()=='안내·정상' and category not in ('안내','정상'):continue
             self.tree.insert('', 'end',iid=iid,values=values,tags=tags)
             widen_review_times(self.tree,values,2)
-        self.review_count.set(f'전체 {len(self.groups)}건 · 확인 필요 {needed}건 · 표시 {len(self.tree.get_children())}건')
+        self.review_count.set(f'전체 {len(self.groups)}건 · 차단 {blocked_count}건 · 주의 {attention_count}건 · 표시 {len(self.tree.get_children())}건')
         if self.parse_errors:self.status.set(f'시간외 자료 {len(self.parse_errors)}건을 읽지 못했습니다. 원본을 확인하세요. 첫 오류: {self.parse_errors[0]}')
 
     def employee_review(self):
@@ -906,7 +912,9 @@ class App(tk.Tk):
                 rate=f"{value['per_minute']:,.2f}원" if 'per_minute' in value else '수당 제외'
                 summary.set(f"분당 통상임금 {rate}   ·   실적 인정 {minutes:,}분   ·   정액 {e['fixed_minutes']:,}분\n정액분 {value['fixed']:,}원   +   실적분 {value['actual']:,}원   =   총 시간외수당 {e['earnings']['시간외근무수당']:,}원")
                 issues=result['issues']+e['issues']
-                note.set(('잠정 계산 · 확인 필요: '+' / '.join(issues)) if issues else '가산율별 실적에 정액분을 합산한 금액입니다. 미확정 급여는 지급 전 확인하세요.')
+                if issues:note.set('산출 차단 · 확인 필요: '+' / '.join(issues))
+                elif e['attention']:note.set(f"주의 {len(e['attention'])}건 · 급여대장에 표시됩니다. 명세서 발송 전 확인하세요.")
+                else:note.set('가산율별 실적에 정액분을 합산한 금액입니다. 미확정 급여는 지급 전 확인하세요.')
             except (ValueError,KeyError,TypeError) as exc:
                 summary.set('수당 계산을 표시할 수 없습니다.');note.set(str(exc))
         def sort_days():
@@ -1018,8 +1026,12 @@ class App(tk.Tk):
         for i,(label,var) in enumerate((('출근 날짜',in_day),('퇴근 날짜',out_day)),6):
             ttk.Label(p,text=label).grid(row=i,column=0,sticky='w',pady=5,padx=(0,20))
             ttk.Combobox(p,textvariable=var,values=('자동','신청일','다음 날'),state='readonly',width=18).grid(row=i,column=1,sticky='w',pady=5)
-        include=tk.BooleanVar(value=record.raw_accepted is None)
-        ttk.Checkbutton(p,text='이 기록의 원본 인정 0분 제외 해제',variable=include).grid(row=8,column=0,columnspan=2,sticky='w',pady=10)
+        can_toggle=record.raw_accepted==0 or bool(saved.get('include_zero'))
+        include=tk.BooleanVar(value=bool(saved.get('include_zero')) if can_toggle else True)
+        include_box=ttk.Checkbutton(p,text='이 기록을 시간외수당 계산에 포함',variable=include)
+        include_box.grid(row=8,column=0,columnspan=2,sticky='w',pady=(10,0))
+        if not can_toggle:include_box.state(['disabled'])
+        ttk.Label(p,text='원본 인정 0분 기록에서만 선택합니다. 지급 제외는 근무구분에서 지정합니다.',style='Muted.TLabel',wraplength=400).grid(row=9,column=0,columnspan=2,sticky='w',pady=(0,8))
         def save():
             try:
                 data={k:v.get().strip() for k,v in values.items()}
@@ -1027,14 +1039,14 @@ class App(tk.Tk):
                 data['in_day']=days[in_day.get()];data['out_day']=days[out_day.get()]
                 choice={'same':False,'next':True}
                 parse_times(data['start'],data['end'],data['clock_in'],data['clock_out'],in_next=choice.get(data['in_day']),out_next=choice.get(data['out_day']))
-                data['include_zero']=include.get()
+                data['include_zero']=include.get() if can_toggle else False
                 self.store.set_pref(recordkey,data)
                 daykey=f'day:{record.day.isoformat()}:{record.name}'
                 daycfg=self.store.get_pref(daykey,{})
                 daycfg['reviewed']=False;self.store.set_pref(daykey,daycfg)
                 win.destroy();parent.destroy();self.refresh_review()
             except ValueError as e:messagebox.showerror('입력 확인',str(e),parent=win)
-        ttk.Button(p,text='저장',command=save).grid(row=9,column=1,sticky='e',pady=(10,0))
+        ttk.Button(p,text='저장',command=save).grid(row=10,column=1,sticky='e',pady=(10,0))
 
 
 def main():App().mainloop()

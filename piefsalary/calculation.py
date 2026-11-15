@@ -15,6 +15,16 @@ PAY_FIELDS=[('기본급',9),('정액급식비',11),('직급보조비',12),('특�
             ('가족수당',14),('관리수당',16),('연가보상비',17),('상여금',18)]
 INS_FIELDS=[('건강보험',24),('장기요양보험',25),('국민연금',26),('고용보험',27)]
 
+ATTENTION_MARKERS=('원본 인정 0분, 지급 제외','출근기록 누락','퇴근기록 누락',
+                   '자정을 넘는 신청','자정을 넘는 근무')
+INFO_MARKERS=('담당자가 지급 제외','휴일의 연장근무를 휴일근무로 분류',
+              '담당자가 공제시간을 직접 수정','담당자가 가산율별 인정시간을 직접 수정')
+
+def warning_level(message):
+    if any(marker in message for marker in ATTENTION_MARKERS):return '주의'
+    if any(marker in message for marker in INFO_MARKERS):return '안내'
+    return '미분류'
+
 
 def component_totals(result):
     """월별 직원별 결과의 모든 지급·공제 항목을 합산한다."""
@@ -81,7 +91,7 @@ def calculate_month(store,pay_date):
             if end>latest_end:latest_end,latest_day=end,day
     out=[]
     for rownum,row in payroll:
-        name=str(row[2]).strip();errors=[];warnings=[]
+        name=str(row[2]).strip();errors=[];warnings=[];attention=[]
         edits=store.get_pref('payedit:'+store.period+':'+name,{})
         earned={}
         for label,index in PAY_FIELDS:
@@ -109,7 +119,10 @@ def calculate_month(store,pay_date):
                 except ValueError as e:errors.append(f'{day}: {e}');continue
                 errors.extend(f'{day}: {e}' for e in result['blocked'])
                 warnings.extend(f'{day}: {w}' for w in result['warnings'])
-                if result['warnings'] and not cfg.get('reviewed',False):errors.append(f'{day}: 시간외 경고를 검토하세요.')
+                for warning in result['warnings']:
+                    level=warning_level(warning)
+                    if level=='주의':attention.append({'day':day,'message':warning,'reviewed':bool(cfg.get('reviewed',False))})
+                    elif level=='미분류':errors.append(f'{day}: 분류되지 않은 시간외 경고를 확인하세요: {warning}')
                 if result['blocked']:continue
                 for percent,mins in result['buckets'].items():buckets[percent]+=mins
                 day_details.append((day,result))
@@ -144,7 +157,7 @@ def calculate_month(store,pay_date):
                     'gross':gross,'deduct':sum(deductions.values()),'net':gross-sum(deductions.values()),
                     'ordinary':value,'ordinary_salary':ordinary_salary,'ordinary_meal':meal_ordinary,
                     'ordinary_meal_custom':'통상급식비' in edits,'fixed_minutes':fixed if name not in EXCLUDED else 0,
-                    'buckets':dict(buckets),'days':day_details,'warnings':warnings,'issues':errors})
+                    'buckets':dict(buckets),'days':day_details,'warnings':warnings,'attention':attention,'issues':errors})
     return {'period':store.period,'employees':out,'issues':issues,
             'gross':sum(r['gross'] for r in out),'deduct':sum(r['deduct'] for r in out),'net':sum(r['net'] for r in out),
             'ready':bool(out) and not issues and not any(r['issues'] for r in out)}

@@ -12,6 +12,7 @@ from openpyxl.utils.cell import column_index_from_string
 from .calculation import PAY_FIELDS,INS_FIELDS
 from .transfers import allocate
 from .payroll import overtime_allowance, won_down_10
+from .excel_attention import apply_attention
 
 NS='http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 REL='http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -246,14 +247,18 @@ def export_payroll(template,destination,result,accounts):
             transfer_rows=_replace_transfer_rows(transfer,employees,accounts)
             if sum(r[3] for r in transfer_rows)!=result['net']:raise ValueError('전체 이체금액과 차인지급액이 일치하지 않습니다.')
             if sum(sums.values())!=result['gross']:raise ValueError('표지 지급총계가 급여대장과 일치하지 않습니다.')
-            updates={paths[k]:etree.tostring(v,xml_declaration=True,encoding='utf-8',standalone=True) for k,v in roots.items()}
+            updates={}
             book=etree.fromstring(zin.read('xl/workbook.xml'));calc=book.find(X+'calcPr')
             if calc is None:calc=etree.SubElement(book,X+'calcPr')
             calc.set('calcMode','auto');calc.set('fullCalcOnLoad','1');calc.set('forceFullCalc','1')
+            apply_attention(zin,updates,paths,main,book,result)
+            updates.update({paths[k]:etree.tostring(v,xml_declaration=True,encoding='utf-8',standalone=True) for k,v in roots.items()})
             updates['xl/workbook.xml']=etree.tostring(book,xml_declaration=True,encoding='utf-8',standalone=True)
             with ZipFile(tmp,'w') as zout:
                 for item in zin.infolist():
                     zout.writestr(item,updates.get(item.filename,zin.read(item.filename)))
+                for name,data in updates.items():
+                    if name not in zin.namelist():zout.writestr(name,data)
         os.replace(tmp,dest)
     except Exception:
         try:os.unlink(tmp)

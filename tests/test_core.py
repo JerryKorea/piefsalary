@@ -265,13 +265,13 @@ class MonthCalculationTests(unittest.TestCase):
             self.assertEqual(sum(deducted.values()),result['deduct'])
             self.assertIn('시간외근무수당',earned)
             self.assertIn('소득세',deducted)
-    def test_blocks_unreviewed_warning_and_special_meal(self):
+    def test_attention_is_exportable_but_special_meal_still_blocks(self):
         from piefsalary.calculation import calculate_month
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             s=self._store(tmp,stack);row=s.rows('overtime')[0][1];row[8]=None
             s.replace('overtime','synthetic.xlsx',[(2,row)])
-            result=calculate_month(s,date(2026,11,20));self.assertFalse(result['ready'])
-            self.assertTrue(any('검토' in e for e in result['employees'][0]['issues']))
+            result=calculate_month(s,date(2026,11,20));self.assertTrue(result['ready'])
+            self.assertTrue(any('출근기록 누락' in e['message'] for e in result['employees'][0]['attention']))
             s.set_pref('day:2026-10-12:가상직원',{'reviewed':True})
             self.assertTrue(calculate_month(s,date(2026,11,20))['ready'])
             s.set_pref('payedit:2026-11:가상직원',{'정액급식비':200000})
@@ -279,6 +279,27 @@ class MonthCalculationTests(unittest.TestCase):
             s.set_pref('payedit:2026-11:가상직원',{'정액급식비':200000,'비과세급식비':200000})
             result=calculate_month(s,date(2026,11,20))
             self.assertTrue(result['ready']);self.assertEqual(result['employees'][0]['ordinary_meal'],160000)
+    def test_cautions_and_blocking_discrepancies(self):
+        from piefsalary.calculation import calculate_month
+        from piefsalary.delivery import make_payslip
+        for index,value,expected in [(13,'0분','원본 인정 0분'),(8,None,'출근기록 누락'),(9,None,'퇴근기록 누락')]:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+                s=self._store(tmp,stack);row=s.rows('overtime')[0][1];row[index]=value;s.replace('overtime','synthetic.xlsx',[(2,row)])
+                result=calculate_month(s,date(2026,11,20));self.assertTrue(result['ready'],result)
+                self.assertTrue(any(expected in a['message'] for a in result['employees'][0]['attention']))
+                with self.assertRaisesRegex(ValueError,'주의사항'):
+                    make_payslip(result,result['employees'][0],date(2026,11,20),'900101',Path(tmp)/'slip.pdf')
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=self._store(tmp,stack);row=s.rows('overtime')[0][1];row[9]='17:00';s.replace('overtime','synthetic.xlsx',[(2,row)])
+            result=calculate_month(s,date(2026,11,20));self.assertFalse(result['ready'])
+            self.assertTrue(any('퇴근시각' in x for x in result['employees'][0]['issues']))
+    def test_labour_day_requires_explicit_classification(self):
+        from piefsalary.calculation import calculate_month
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=self._store(tmp,stack);row=s.rows('overtime')[0][1];row[4]='2026-05-01';s.replace('overtime','synthetic.xlsx',[(2,row)])
+            result=calculate_month(s,date(2026,11,20));self.assertFalse(result['ready'])
+            s.set_pref('day:2026-05-01:가상직원',{'holiday_override':'holiday'})
+            self.assertTrue(calculate_month(s,date(2026,11,20))['ready'])
 
 class TransferTests(unittest.TestCase):
     def test_split_and_guards(self):
@@ -292,6 +313,37 @@ class TransferTests(unittest.TestCase):
         with self.assertRaises(ValueError):allocate(-1,accounts)
 
 class WorkbookExportTests(unittest.TestCase):
+    def test_attention_cells_comments_and_report_preserve_template(self):
+        from openpyxl import load_workbook
+        from openpyxl.comments import Comment
+        from openpyxl.styles import Font
+        from test_workflow import make_template
+        from piefsalary.calculation import calculate_month
+        from piefsalary.excel_export import export_payroll
+        for existing in (False,True):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+                root=Path(tmp);s=MonthCalculationTests()._store(tmp,stack)
+                payroll=s.rows('payroll')[0][1];s.replace('payroll','synthetic.xlsx',[(5,payroll)])
+                record=s.rows('overtime')[0][1];record[9]=None
+                s.replace('overtime','synthetic.xlsx',[(2,record)])
+                template=root/'template.xlsx';make_template(template)
+                wb=load_workbook(template);main=wb['급여 상세내역(최종)'];main['P5'].font=Font(bold=True)
+                if existing:
+                    main['P5'].comment=Comment('기존 메모','원저자');main['J5'].comment=Comment('다른 기존 메모','원저자')
+                wb.save(template);wb.close()
+                result=calculate_month(s,date(2026,11,20));self.assertTrue(result['ready'],result)
+                path=root/'output.xlsx';export_payroll(template,path,result,{'가상직원':[{'bank':'은행','number':'123-456','amount':None}]})
+                out=load_workbook(path);stack.callback(out.close)
+                cell=out['급여 상세내역(최종)']['P5']
+                self.assertEqual(cell.fill.fgColor.rgb,'FFFFE699');self.assertTrue(cell.font.bold)
+                self.assertIn('퇴근기록 누락',cell.comment.text)
+                if existing:
+                    self.assertIn('기존 메모',cell.comment.text)
+                    self.assertEqual(out['급여 상세내역(최종)']['J5'].comment.text,'다른 기존 메모')
+                sheet=out['시간외 주의사항']
+                self.assertEqual(sheet['A2'].value,'가상직원');self.assertEqual(sheet['B2'].value,'2026-10-12')
+                self.assertIn('퇴근기록 누락',sheet['C2'].value)
+                self.assertEqual(sheet['D2'].value,'미확인')
     def test_preserves_template_and_reconciles_synthetic_output(self):
         from hashlib import sha256
         from openpyxl import Workbook,load_workbook
