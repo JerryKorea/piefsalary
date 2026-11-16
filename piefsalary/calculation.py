@@ -106,6 +106,7 @@ def calculate_month(store,pay_date):
         if name==POLICY['manager_name'] and '관리수당' not in edits:
             earned['관리수당']=won_down_10(Decimal(ordinary_salary)*Decimal('.09'))
         buckets=defaultdict(int);day_details=[]
+        leave_minutes=store.get_pref('comp_leave:'+store.period+':'+name,0)
         if name not in EXCLUDED:
             value={'fixed':0,'actual':0,'total':0}
             for (day,employee),records in groups.items():
@@ -127,8 +128,10 @@ def calculate_month(store,pay_date):
             try:
                 fixed=store.get_pref('fixed:'+store.period+':'+name,600)
                 value=overtime_allowance(earned['기본급'],meal_ordinary,earned['직급보조비'],earned['특정업무수행경비'],
-                                         dict(buckets),fixed_minutes=fixed,fixed_override=edits.get('정액시간외금액'))
-                earned['시간외근무수당']=amount(edits.get('시간외근무수당',value['total']),'시간외근무수당',errors)
+                                         dict(buckets),fixed_minutes=fixed,fixed_override=edits.get('정액시간외금액'),leave_minutes=leave_minutes)
+                if leave_minutes and '시간외근무수당' in edits:
+                    errors.append('보상휴가 전환과 시간외근무수당 직접 입력을 동시에 적용할 수 없습니다. 직접 입력을 해제하세요.')
+                earned['시간외근무수당']=amount(value['total'] if leave_minutes else edits.get('시간외근무수당',value['total']),'시간외근무수당',errors)
                 if earned['시간외근무수당']!=value['total']:
                     adjusted=earned['시간외근무수당']-value['fixed']
                     if adjusted<0:errors.append('시간외수당 직접 입력액이 정액시간외 금액보다 작습니다.')
@@ -136,6 +139,7 @@ def calculate_month(store,pay_date):
             except ValueError as e:errors.append(str(e));earned['시간외근무수당']=0
         else:
             earned['시간외근무수당']=0;value={'fixed':0,'actual':0,'total':0};buckets={}
+            if leave_minutes:errors.append('시간외수당 제외 대상은 보상휴가로 전환할 수 없습니다.')
         gross=sum(earned.values())
         ins=insured.get(name,{'금액':{},'상태':['보험 대조 오류']})
         errors.extend(ins['상태']);deductions={}

@@ -27,7 +27,7 @@ REASONS=(
     ('급식비','MEAL_AMOUNT_REVIEW'),('기본급','BASE_PAY_REVIEW'),('상여금','BONUS_TAX_REVIEW'),
     ('지급일','PAY_DATE_INVALID'),('간이세액','TAX_TABLE_UNAVAILABLE'),('세액표','TAX_TABLE_UNAVAILABLE'),
     ('세액 적용 비율','TAX_RATE_INVALID'),('과세 월급여','TAXABLE_PAY_INVALID'),
-    ('수당 직접 입력액','OVERTIME_PAY_OVERRIDE_INVALID'),('정액시간외','FIXED_OVERTIME_INVALID'),
+    ('보상휴가','COMPENSATORY_LEAVE_REVIEW'),('수당 직접 입력액','OVERTIME_PAY_OVERRIDE_INVALID'),('정액시간외','FIXED_OVERTIME_INVALID'),
     ('계좌','ACCOUNT_REVIEW'),('이체','ACCOUNT_REVIEW'),('채주별','ACCOUNT_REVIEW'),('분할 지급액','ACCOUNT_REVIEW'),('주계좌','ACCOUNT_REVIEW'),('차인지급액','ACCOUNT_REVIEW'),('은행명','ACCOUNT_REVIEW'),
     ('기관별 시간외수당 제외 정책','LOCAL_POLICY_MISSING'),('급여 기본값 파일','PAYROLL_SOURCE_MISSING'),('시간외근무 파일','OVERTIME_SOURCE_MISSING'),
     ('토큰이 유효하지 않거나','UPDATE_TOKEN_INVALID'),('GitHub가 접근을 거부','UPDATE_ACCESS_DENIED'),('업데이트 저장소 또는 파일','UPDATE_RESOURCE_NOT_FOUND'),

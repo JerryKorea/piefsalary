@@ -86,7 +86,9 @@ def make_payslip(result,employee,pay_date,birth,destination):
     total=sum(employee['buckets'].values())
     overtime=(f"정액 {employee['ordinary']['fixed']:,}원 + 실적 {employee['ordinary']['actual']:,}원"
               if employee['earnings'].get('시간외근무수당',0) else '')
-    return create_payslip_pdf(slip,destination,password,department=employee['department'],weekday=daily(False),holiday=daily(True),accepted=_duration(total),overtime_calculation=overtime)
+    ordinary=employee['ordinary'];leave=ordinary.get('leave_minutes',0)
+    note=f"보상휴가 전환 {leave:,}분 · 수당 차감 {ordinary['leave_deduction']:,}원" if leave else ''
+    return create_payslip_pdf(slip,destination,password,department=employee['department'],weekday=daily(False),holiday=daily(True),accepted=_duration(total),overtime_calculation=overtime,note=note)
 
 
 def send_one(settings,period,name,recipient,birth,pdf_path,*,smtp_factory=None):

@@ -55,7 +55,7 @@ def _subset_font(path, characters):
     return out.getvalue()
 
 
-def create_payslip_pdf(slip, destination, birth_yymmdd, *, department='', weekday='—', holiday='—', accepted='—', overtime_calculation=''):
+def create_payslip_pdf(slip, destination, birth_yymmdd, *, department='', weekday='—', holiday='—', accepted='—', overtime_calculation='', note=''):
     """A4 PDF 생성; 생년월일 6자리 암호가 없는 경우 평문 파일을 만들지 않는다."""
     if not re.fullmatch(r'[0-9]{6}',str(birth_yymmdd)):
         raise ValueError('PDF 비밀번호로 사용할 생년월일 6자리가 필요합니다.')
@@ -63,6 +63,7 @@ def create_payslip_pdf(slip, destination, birth_yymmdd, *, department='', weekda
     department=_short(department,30)
     weekday,holiday,accepted=(_short(s,30) for s in (weekday,holiday,accepted))
     overtime_calculation=_short(overtime_calculation,68)
+    note=_short(note,68)
     if slip.earnings.get('시간외근무수당',0) and not overtime_calculation:
         raise ValueError('시간외근무수당의 산출 근거를 입력하세요.')
     # Long dynamic data must not silently overflow or disappear.
@@ -79,7 +80,7 @@ def create_payslip_pdf(slip, destination, birth_yymmdd, *, department='', weekda
               '실제근무 인정시간지급 시간외근무수당산출 근거: (아래 참고)'
               '본 명세서는 최종 급여 엑셀의 확정값을 기준으로 작성되었습니다.'
               '0123456789,-원·' + str(slip.employee) + str(slip.period) + slip.pay_date.isoformat()
-              + department + weekday + holiday + accepted + overtime_calculation
+              + department + weekday + holiday + accepted + overtime_calculation + '비고' + note
               + ''.join(str(k) for k,_ in income+deductions)
               + ''.join(item.category + item.calculation + str(item.minutes) + '분' for item in slip.overtime))
     regular_bytes=_subset_font(regular,all_text)
@@ -150,7 +151,7 @@ def create_payslip_pdf(slip, destination, birth_yymmdd, *, department='', weekda
     vals.append(('지급 시간외근무수당',_money(ot_total)))
     if len(vals)>12:raise ValueError('시간외 세부 항목이 양식 한 페이지의 최대 개수를 넘습니다.')
     y+=8
-    if y+20*len(vals)>810:
+    if y+20*(len(vals)+(1 if note else 0))>810:
         raise ValueError('항목이 한 페이지에 들어가지 않습니다. 내용을 확인하세요.')
     for i,(label,value) in enumerate(vals):
         is_total=i==len(vals)-1
@@ -159,6 +160,10 @@ def create_payslip_pdf(slip, destination, birth_yymmdd, *, department='', weekda
         put(label,69,y+13,8.5,is_total,INK if is_total else BLACK,max_width=122)
         put(value,525,y+13,8.5,is_total,INK if is_total else BLACK,'right',320)
         y+=20
+    if note:
+        box(62,y,136,20);box(198,y,334,20)
+        put('비고',69,y+13,8.5,max_width=122)
+        put(note,205,y+13,8.5,max_width=320)
     payload=doc.tobytes(encryption=fitz.PDF_ENCRYPT_AES_256,owner_pw=secrets.token_hex(16),
                         user_pw=str(birth_yymmdd),permissions=fitz.PDF_PERM_PRINT)
     doc.close()

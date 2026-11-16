@@ -195,8 +195,9 @@ def export_payroll(template,destination,result,accounts):
                     _set(ot,f'E{t}',e['ordinary_meal'],None if e['ordinary_meal_custom'] else f"MIN('급여 상세내역(최종)'!L{r},160000)")
                     for col,amount,formula in [('H',ordinary,f'SUM(D{t}:G{t})'),('I',ordinary/209,f'H{t}/209'),('J',ordinary/209/60,f'I{t}/60')]:_set(ot,f'{col}{t}',amount,formula)
                     for col,amount in [('K',b.get(100,0)),('M',b.get(150,0)),('O',b.get(200,0)),('Q',b.get(250,0)),('U',e.get('fixed_minutes',600))]:_set(ot,f'{col}{t}',amount)
-                    computed=overtime_allowance(earned['기본급'],e['ordinary_meal'],earned['직급보조비'],earned['특정업무수행경비'],b,e.get('fixed_minutes',600))
-                    actual_formula=f'ROUNDDOWN(J{t}*(K{t}+M{t}*1.5+O{t}*2+Q{t}*2.5),-1)' if val['actual']==computed['actual'] else None
+                    leave_minutes=val.get('leave_minutes',0)
+                    computed=overtime_allowance(earned['기본급'],e['ordinary_meal'],earned['직급보조비'],earned['특정업무수행경비'],b,e.get('fixed_minutes',600),leave_minutes=leave_minutes)
+                    actual_formula=f'ROUNDDOWN(J{t}*(K{t}+M{t}*1.5+O{t}*2+Q{t}*2.5-{leave_minutes}),-1)' if val['actual']==computed['actual'] else None
                     fixed_formula=f'ROUNDDOWN(J{t}*U{t}*1.5,-1)' if val['fixed']==computed['fixed'] else None
                     _set(ot,f'T{t}',val['actual'],actual_formula);_set(ot,f'W{t}',val['fixed'],fixed_formula)
                     _set(ot,f'X{t}',earned['시간외근무수당'],f'T{t}+W{t}')

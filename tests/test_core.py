@@ -149,6 +149,21 @@ class InsuranceTests(unittest.TestCase):
         self.assertTrue(result['직원']['상태'])
 
 class AllowanceTests(unittest.TestCase):
+    def test_compensatory_leave_uses_only_actual_premium(self):
+        from piefsalary.payroll import overtime_allowance
+        from decimal import Decimal
+        buckets={150:1000,200:200,250:1}
+        original=overtime_allowance(12540,0,0,0,buckets)
+        converted=overtime_allowance(12540,0,0,0,buckets,leave_minutes=480)
+        self.assertEqual(converted['premium_minutes'],Decimal('701.5'))
+        self.assertEqual(converted['fixed'],original['fixed'])
+        self.assertEqual(converted['actual'],1420)
+        self.assertEqual(converted['leave_deduction'],480)
+        self.assertEqual(converted['total'],original['total']-480)
+        for invalid in (-480,1,960,True):
+            with self.assertRaises(ValueError):overtime_allowance(12540,0,0,0,buckets,leave_minutes=invalid)
+        with self.assertRaises(ValueError):overtime_allowance(12540,0,0,0,{150:959},leave_minutes=480)
+        self.assertEqual(overtime_allowance(12540,0,0,0,{150:960},leave_minutes=480)['leave_minutes'],480)
     def test_daily_estimate_and_monthly_rounding(self):
         from decimal import Decimal
         from piefsalary.payroll import overtime_actual_estimate
@@ -278,6 +293,49 @@ class MonthCalculationTests(unittest.TestCase):
             self.assertEqual(sum(deducted.values()),result['deduct'])
             self.assertIn('시간외근무수당',earned)
             self.assertIn('소득세',deducted)
+    def test_compensatory_leave_monthly_payroll_payslip_and_reset(self):
+        import fitz
+        from openpyxl import load_workbook
+        from test_workflow import make_template
+        from piefsalary.calculation import calculate_month
+        from piefsalary.delivery import make_payslip
+        from piefsalary.excel_export import export_payroll
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            root=Path(tmp);s=self._store(tmp,stack)
+            payroll=s.rows('payroll')[0][1];s.replace('payroll','synthetic.xlsx',[(5,payroll)])
+            row=s.rows('overtime')[0][1];rows=[]
+            for i,day in enumerate(('2026-10-17','2026-10-18','2026-10-24'),1):
+                r=list(row);r[0]=i;r[4]=day;r[5]='휴일근무';r[6:10]=['09:00','17:00','09:00','17:00'];rows.append((i,r))
+            s.replace('overtime','synthetic.xlsx',rows)
+            before=calculate_month(s,date(2026,11,20));self.assertTrue(before['ready'],before)
+            s.set_pref('comp_leave:2026-11:가상직원',480)
+            after=calculate_month(s,date(2026,11,20));self.assertTrue(after['ready'],after)
+            employee=after['employees'][0];original=before['employees'][0]
+            self.assertEqual(employee['buckets'],original['buckets'])
+            self.assertEqual(employee['ordinary']['premium_minutes'],630)
+            self.assertEqual(employee['ordinary']['leave_minutes'],480)
+            self.assertEqual(employee['ordinary']['fixed'],original['ordinary']['fixed'])
+            self.assertEqual(original['gross']-employee['gross'],employee['ordinary']['leave_deduction'])
+            pdf=root/'slip.pdf';make_payslip(after,employee,date(2026,11,20),'900101',pdf)
+            doc=fitz.open(pdf);stack.callback(doc.close);self.assertTrue(doc.authenticate('900101'))
+            text=doc[0].get_text();self.assertIn('비고',text);self.assertIn('보상휴가 전환 480분',text)
+            self.assertIn(f"{employee['ordinary']['leave_deduction']:,}원",text)
+            template=root/'template.xlsx';make_template(template)
+            output=root/'result.xlsx';export_payroll(template,output,after,{'가상직원':[{'bank':'은행','number':'123-456','amount':None}]})
+            wb=load_workbook(output,data_only=False);stack.callback(wb.close)
+            self.assertIn('-480',wb['정액시간외 계산']['T4'].value)
+            self.assertEqual(wb['급여 상세내역(최종)']['P5'].value,"='정액시간외 계산'!X4")
+            s.set_pref('day:2026-10-17:가상직원',{'buckets_override':{'150':0}})
+            stale=calculate_month(s,date(2026,11,20));self.assertFalse(stale['ready'])
+            self.assertTrue(any('가산분을 초과' in issue for issue in stale['employees'][0]['issues']))
+            s.set_pref('day:2026-10-17:가상직원',{})
+            s.set_pref('payedit:2026-11:가상직원',{'시간외근무수당':123456})
+            self.assertFalse(calculate_month(s,date(2026,11,20))['ready'])
+            s.set_pref('payedit:2026-11:가상직원',{})
+            s.set_period('2026-12');self.assertEqual(s.get_pref('comp_leave:2026-12:가상직원',0),0)
+            s.set_period('2026-11');self.assertEqual(s.get_pref('comp_leave:2026-11:가상직원'),480)
+            self.assertTrue(s.has_relevant_adjustments('overtime'))
+            s.replace('overtime','synthetic.xlsx',rows);self.assertEqual(s.get_pref('comp_leave:2026-11:가상직원',0),0)
     def test_attention_is_exportable_and_variable_meal_is_allowed(self):
         from piefsalary.calculation import calculate_month
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:

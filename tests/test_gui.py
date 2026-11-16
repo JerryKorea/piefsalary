@@ -72,6 +72,26 @@ class GuiTests(unittest.TestCase):
             self.assertEqual(trees[0].set(workday+'|가상직원','amount'),f'{expected:,}원')
         win.destroy()
 
+    def test_compensatory_leave_selection_is_monthly_and_optional(self):
+        s=self.app.store;row=s.rows('overtime')[0][1];rows=[]
+        for i,day in enumerate(('2026-10-17','2026-10-18','2026-10-24'),1):
+            r=list(row);r[0]=i;r[4]=day;r[5]='휴일근무';r[6:10]=['09:00','17:00','09:00','17:00'];rows.append((i,r))
+        s.replace('overtime','synthetic.xlsx',rows);self.app.refresh()
+        dialog=self.app.edit_comp_leave('가상직원');self.app.update()
+        widgets=[]
+        def visit(widget):
+            widgets.append(widget)
+            for child in widget.winfo_children():visit(child)
+        visit(dialog)
+        combo=next(w for w in widgets if w.winfo_class()=='TCombobox')
+        self.assertEqual(combo.get(),'전환 안 함')
+        self.assertEqual(combo.cget('values'),('전환 안 함','480분'))
+        combo.set('480분')
+        next(w for w in widgets if w.winfo_class()=='TButton' and w.cget('text')=='전환 선택 저장').invoke()
+        self.assertEqual(s.get_pref('comp_leave:2026-11:가상직원'),480)
+        self.app.refresh_calculation()
+        self.assertEqual(self.app.calculation['employees'][0]['ordinary']['leave_minutes'],480)
+
     def test_review_filter_shows_only_needing_attention(self):
         self.app.refresh_review()
         self.assertIn('정상',self.app.tree.item('2026-10-12|가상직원','values')[-1])

@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 from collections import Counter
 from datetime import date
+from decimal import Decimal
 from .storage import Store
 from .overtime import calculate_day, minute, parse_times, EXCLUDED
 from .insurance import reconcile, extract
@@ -311,7 +312,7 @@ class App(tk.Tk):
         if not path:return
         if self.store.rows(kind) or self.store.has_relevant_adjustments(kind):
             reset={'payroll':'이 달의 급여·정액시간외 수동 수정값이 초기화됩니다.',
-                   'overtime':'이 달의 시간외 검토·수동 수정값이 초기화됩니다.',
+                   'overtime':'이 달의 시간외 검토·수동 수정값과 보상휴가 전환 선택이 초기화됩니다.',
                    'health':'이 달의 건강·장기요양보험 수동 수정값이 초기화됩니다.',
                    'pension':'이 달의 국민연금 수동 수정값이 초기화됩니다.',
                    'employment':'이 달의 고용보험 수동 수정값이 초기화됩니다.'}[kind]
@@ -362,14 +363,15 @@ class App(tk.Tk):
         ttk.Entry(monthrow,textvariable=self.pay_month,width=12).pack(side='left')
         ttk.Button(monthrow,text='급여월 적용',command=self.set_month).pack(side='left',padx=(8,0))
         box=ttk.Frame(self.staff)
-        self.staff_tree=ttk.Treeview(box,columns=('name','unit','fixed','ratio'),show='headings')
-        for c,t in [('name','성명'),('unit','부서'),('fixed','정액시간외'),('ratio','소득세 적용 비율')]:
-            self.staff_tree.heading(c,text=t);self.staff_tree.column(c,width=180,anchor='w')
+        self.staff_tree=ttk.Treeview(box,columns=('name','unit','fixed','leave','ratio'),show='headings')
+        for c,t in [('name','성명'),('unit','부서'),('fixed','정액시간외'),('leave','보상휴가 전환'),('ratio','소득세 적용 비율')]:
+            self.staff_tree.heading(c,text=t);self.staff_tree.column(c,width=150,anchor='w')
         scroll=ttk.Scrollbar(box,orient='vertical',command=self.staff_tree.yview);self.staff_tree.configure(yscrollcommand=scroll.set)
         self.staff_tree.pack(side='left',fill='both',expand=True);scroll.pack(side='right',fill='y')
         actions=ttk.Frame(self.staff);actions.pack(side='bottom',fill='x',pady=(10,0))
         ttk.Button(actions,text='정액시간외 조정',command=self.edit_fixed).pack(side='left')
         ttk.Button(actions,text='소득세 비율 변경',command=self.edit_ratio).pack(side='left',padx=8)
+        ttk.Button(actions,text='보상휴가 전환',command=self.edit_comp_leave).pack(side='left')
         box.pack(fill='both',expand=True)
 
     def set_month(self):
@@ -400,6 +402,43 @@ class App(tk.Tk):
                 self.store.set_pref('fixed:'+month+':'+name,n);win.destroy();self.refresh_staff()
             except ValueError:messagebox.showerror('입력 확인','0 이상의 정수 분을 입력하세요.',parent=win)
         ttk.Button(p,text='저장',command=save).pack(anchor='e')
+
+    def edit_comp_leave(self, name=None, on_saved=None):
+        if name is None:
+            choice=self.staff_tree.selection()
+            if not choice:
+                messagebox.showinfo('직원 선택','직원을 먼저 선택하세요.',parent=self);return
+            name=self.staff_tree.item(choice[0],'values')[0]
+        try:
+            try:paydate=date.fromisoformat(self.pay_date.get().strip())
+            except ValueError:paydate=date.fromisoformat(self.store.period+'-01')
+            result=calculate_month(self.store,paydate)
+            matches=[e for e in result['employees'] if e['name']==name]
+            if len(matches)!=1:raise ValueError('급여 기본값에서 직원을 유일하게 찾을 수 없습니다.')
+            employee=matches[0]
+            premium=sum((Decimal(n)*Decimal(rate-100)/100 for rate,n in employee['buckets'].items()),Decimal(0))
+            options=[n*480 for n in range(int(premium//480)+1)]
+        except (ValueError,KeyError,TypeError) as exc:
+            messagebox.showerror('보상휴가 확인',str(exc),parent=self);return
+        current=self.store.get_pref('comp_leave:'+self.store.period+':'+name,0)
+        win=tk.Toplevel(self);win.title('보상휴가 전환');win.transient(self);win.grab_set()
+        p=ttk.Frame(win,padding=20);p.pack(fill='both',expand=True)
+        ttk.Label(p,text=f'{self.store.period} · {name}',style='Heading.TLabel').pack(anchor='w')
+        ttk.Label(p,text=f'실제 시간외 가산분 {premium:,.1f}분 · 최대 {options[-1]:,}분 전환',wraplength=480).pack(anchor='w',pady=(10,4))
+        explanation='시간외수당 제외 대상은 전환할 수 없습니다.' if name in EXCLUDED else '정액시간외는 제외합니다. 전환하지 않은 가산분은 이번 달 수당으로 지급합니다.'
+        ttk.Label(p,text=explanation,style='Muted.TLabel',wraplength=480).pack(anchor='w',pady=(0,10))
+        labels={('전환 안 함' if n==0 else f'{n:,}분'):n for n in options}
+        selected=tk.StringVar(value=next((label for label,n in labels.items() if n==current),'전환 안 함'))
+        ttk.Combobox(p,textvariable=selected,values=tuple(labels),state='readonly',width=22).pack(anchor='w')
+        if current not in options:
+            ttk.Label(p,text='기존 전환시간이 현재 가산분을 초과합니다. 다시 선택해 주세요.',wraplength=480).pack(anchor='w',pady=(8,0))
+        def save():
+            if selected.get() not in labels:return
+            self.store.set_pref('comp_leave:'+self.store.period+':'+name,labels[selected.get()])
+            win.destroy();self.refresh_staff()
+            if on_saved:on_saved()
+        ttk.Button(p,text='전환 선택 저장',command=save).pack(anchor='e',pady=(15,0))
+        return win
 
     def build_insurance(self):
         ttk.Label(self.insurance,text='보험 고지액 대조',style='Heading.TLabel').pack(anchor='w')
@@ -858,7 +897,8 @@ class App(tk.Tk):
         month=self.store.get_pref('pay_month',date.today().strftime('%Y-%m'))
         for _,row in self.store.rows('payroll'):
             name=str(row[2]);fixed=self.store.get_pref('fixed:'+month+':'+name,600)
-            self.staff_tree.insert('', 'end',values=(name,row[1] or '', '시간외 제외' if name in EXCLUDED else f'{fixed}분',str(self.store.get_pref('tax:'+name,100))+'%'))
+            leave=self.store.get_pref('comp_leave:'+month+':'+name,0)
+            self.staff_tree.insert('', 'end',values=(name,row[1] or '', '시간외 제외' if name in EXCLUDED else f'{fixed}분',f'{leave:,}분' if leave else '전환 안 함',str(self.store.get_pref('tax:'+name,100))+'%'))
 
     def refresh_review(self):
         self.tree.delete(*self.tree.get_children());self.groups,self.parse_errors=overtime_records(self.store)
@@ -935,9 +975,10 @@ class App(tk.Tk):
                 if 'per_minute' in value and not invalid_rate:
                     day_amounts={day:overtime_actual_estimate(value['per_minute'],details['buckets']) for day,details in e['days']}
                 label='월 시간외수당 (미확정)' if result['issues'] or e['issues'] else '월 시간외수당'
-                summary.set(f"분당 통상임금 {rate}   ·   실적 인정 {minutes:,}분   ·   정액 {e['fixed_minutes']:,}분\n정액분 {value['fixed']:,}원   +   실적분 {value['actual']:,}원   =   {label} {e['earnings']['시간외근무수당']:,}원")
+                conversion=f"\n보상휴가 {value['leave_minutes']:,}분 전환 · 수당 {value['leave_deduction']:,}원 차감" if value.get('leave_minutes') else ''
+                summary.set(f"분당 통상임금 {rate}   ·   실적 인정 {minutes:,}분   ·   정액 {e['fixed_minutes']:,}분\n정액분 {value['fixed']:,}원   +   실적분 {value['actual']:,}원   =   {label} {e['earnings']['시간외근무수당']:,}원"+conversion)
                 issues=result['issues']+e['issues']
-                explanation='일별 추정액은 정액분을 제외하고 일별로 절사합니다. 월 실적분은 합산 후 절사하므로 차이가 날 수 있으며, 직접 수정한 월 수당은 일별 추정액에 반영되지 않습니다.'
+                explanation='일별 추정액은 정액분을 제외하고 일별로 절사하며 보상휴가 차감은 반영하지 않습니다. 월 실적분은 합산 후 절사하고 직접 수정도 가능해 차이가 날 수 있습니다.'
                 if issues:note.set('산출 차단 · 확인 필요: '+' / '.join(issues)+'\n'+explanation)
                 elif e['attention']:note.set(f"주의 {len(e['attention'])}건 · 급여대장에 표시됩니다.\n"+explanation)
                 else:note.set(explanation)
@@ -960,7 +1001,9 @@ class App(tk.Tk):
             if dialog:self.wait_window(dialog)
             populate()
         tree.bind('<Double-1>',open_day)
-        ttk.Button(panel,text='선택한 근무일 검토',command=open_day).pack(anchor='e',pady=(10,0))
+        actions=ttk.Frame(panel);actions.pack(fill='x',pady=(10,0))
+        ttk.Button(actions,text='보상휴가 전환',command=lambda:self.edit_comp_leave(name,populate)).pack(side='left')
+        ttk.Button(actions,text='선택한 근무일 검토',command=open_day).pack(side='right')
         populate()
 
     def edit_day(self, key=None):

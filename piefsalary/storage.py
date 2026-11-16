@@ -95,7 +95,7 @@ class Store:
     def has_relevant_adjustments(self,kind):
         if kind in ('payroll','overtime'):
             prefixes=([f'payedit:{self.period}:',f'fixed:{self.period}:'] if kind=='payroll'
-                      else [f'period:{self.period}:day:',f'period:{self.period}:record:'])
+                      else [f'period:{self.period}:day:',f'period:{self.period}:record:',f'comp_leave:{self.period}:'])
             return any(self.db.execute('SELECT 1 FROM preferences WHERE substr(key,1,?)=? LIMIT 1',(len(p),p)).fetchone() for p in prefixes)
         labels={'health':('건강보험','장기요양보험'),'pension':('국민연금',),'employment':('고용보험',)}.get(kind,())
         prefix=f'payedit:{self.period}:'
@@ -105,7 +105,7 @@ class Store:
     def replace(self, kind, filename, rows):
         with self.db:
             if kind=='overtime':
-                for prefix in (f'period:{self.period}:day:',f'period:{self.period}:record:'):
+                for prefix in (f'period:{self.period}:day:',f'period:{self.period}:record:',f'comp_leave:{self.period}:'):
                     self.db.execute('DELETE FROM preferences WHERE substr(key,1,?)=?',(len(prefix),prefix))
             if kind=='payroll':
                 for prefix in (f'payedit:{self.period}:',f'fixed:{self.period}:'):
