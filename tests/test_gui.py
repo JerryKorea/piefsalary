@@ -92,6 +92,35 @@ class GuiTests(unittest.TestCase):
         self.app.refresh_calculation()
         self.assertEqual(self.app.calculation['employees'][0]['ordinary']['leave_minutes'],480)
 
+    def test_test_delivery_requires_confirmation_and_targets_selected_employee(self):
+        from piefsalary.contacts import ContactBook
+        from piefsalary.delivery import GmailSettings
+        class Protector:
+            def protect(self,value):return b'test:'+value[::-1]
+            def unprotect(self,value):return value[5:][::-1]
+        self.app.contacts=ContactBook(self.app.store,Protector())
+        self.app.gmail=GmailSettings(self.app.store,Protector())
+        self.app.contacts.save('가상직원',email='worker@example.org',birth='900101')
+        self.app.gmail.save('sender@example.org','abcdefghijklmnop')
+        self.app.refresh_contacts();self.app.refresh_calculation();self.app.update()
+        item=self.app.contact_tree.get_children()[0];self.app.contact_tree.selection_set(item)
+        with patch('piefsalary.app.send_one') as send, patch('piefsalary.app.messagebox.askyesno',return_value=False) as confirm, patch('piefsalary.app.messagebox.showerror') as error:
+            self.app.send_test_payslip()
+            confirm.assert_called_once();send.assert_not_called();error.assert_not_called()
+        def check_send(settings,period,name,email,birth,path,*,test):
+            self.assertEqual((period,name,email,birth,test),('2026-11','가상직원','worker@example.org','900101',True))
+            self.assertTrue(Path(path).exists())
+        with patch('piefsalary.app.send_one',side_effect=check_send) as send, patch('piefsalary.app.messagebox.askyesno',return_value=True) as confirm, patch('piefsalary.app.messagebox.showinfo') as info, patch('piefsalary.app.messagebox.showerror') as error:
+            self.app.send_test_payslip()
+            send.assert_called_once();info.assert_called_once();error.assert_not_called()
+            prompt=confirm.call_args.args[1]
+            for expected in ('2026-11','가상직원','worker@example.org','sender@example.org'):self.assertIn(expected,prompt)
+        other=self.app.contact_tree.insert('','end',values=('다른직원','other@example.org','',''))
+        self.app.contact_tree.selection_set((item,other))
+        with patch('piefsalary.app.send_one') as send, patch('piefsalary.app.messagebox.showinfo') as info:
+            self.app.send_test_payslip()
+            send.assert_not_called();info.assert_called_once()
+
     def test_review_filter_shows_only_needing_attention(self):
         self.app.refresh_review()
         self.assertIn('정상',self.app.tree.item('2026-10-12|가상직원','values')[-1])

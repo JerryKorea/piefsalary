@@ -471,6 +471,7 @@ class App(tk.Tk):
         ttk.Button(delivery,text='발송 이력',command=self.delivery_history).pack(side='left',padx=8)
         ttk.Button(delivery,text='발송 준비',command=self.prepare_delivery).pack(side='right')
         ttk.Button(delivery,text='선택 직원 PDF 저장',command=self.export_individual_pdf).pack(side='right',padx=8)
+        ttk.Button(delivery,text='선택 직원 테스트 발송',command=self.send_test_payslip).pack(side='right')
         ttk.Label(self.recipients,text='발송 준비 후 수신자와 명세서를 검토하고 직접 발송합니다.',style='Muted.TLabel').pack(side='bottom',anchor='w',pady=(8,0))
         delivery.pack(side='bottom',fill='x',pady=(8,0));buttons.pack(side='bottom',fill='x',pady=(10,0))
         box.pack(fill='both',expand=True)
@@ -522,11 +523,14 @@ class App(tk.Tk):
         ttk.Label(p,text='재발송이 필요하면 기존 발송 내용을 먼저 확인한 뒤 재발송을 허용하세요.',style='Muted.TLabel').pack(anchor='w',pady=(5,12))
         tree=ttk.Treeview(p,columns=('name','recipient','event','date'),show='headings')
         for col,title in [('name','성명'),('recipient','수신 주소'),('event','상태'),('date','시각')]:tree.heading(col,text=title)
-        for name,address,event,sent in rows:tree.insert('','end',values=(name,address,'발송' if event=='sent' else '재발송 허용',sent))
+        labels={'sent':'정식 발송','test_sent':'테스트 발송','resend_enabled':'재발송 허용'}
+        for name,address,event,sent in rows:tree.insert('','end',values=(name,address,labels.get(event,'알 수 없음'),sent))
         tree.pack(fill='both',expand=True)
         def allow():
             selected=tree.selection()
             if not selected:return
+            if tree.item(selected[0],'values')[2]!='정식 발송':
+                messagebox.showinfo('재발송 설정','정식 발송 이력을 선택해 주세요. 테스트 발송은 정식 발송을 제한하지 않습니다.',parent=win);return
             name=tree.item(selected[0],'values')[0]
             if not messagebox.askyesno('재발송 허용',f'{name} 직원에게 명세서를 다시 발송할 수 있게 합니다. 기존 메일을 확인하셨습니까?',parent=win):return
             try:self.gmail.allow_resend(self.store.period,name);win.destroy();self.delivery_history()
@@ -547,6 +551,39 @@ class App(tk.Tk):
             if path:make_payslip(result,employee,paydate,birth,path);self.status.set('암호화된 개인 명세서를 저장했습니다.')
         except (ValueError,StopIteration) as e:self.diagnostics.record('payslip',e);messagebox.showerror('명세서 생성 확인',str(e) or '직원을 찾을 수 없습니다.')
         except Exception as e:self.diagnostics.record('payslip',e);messagebox.showerror('명세서 생성 실패',str(e))
+
+    def send_test_payslip(self):
+        selected=self.contact_tree.selection()
+        if len(selected)!=1:
+            messagebox.showinfo('직원 선택','테스트할 직원 한 명을 선택하세요.',parent=self);return
+        name=self.contact_tree.item(selected[0],'values')[0]
+        try:
+            result,paydate=self._ready_result()
+            matches=[e for e in result['employees'] if e['name']==name]
+            if len(matches)!=1:raise ValueError('급여 기본값에서 직원을 유일하게 찾을 수 없습니다.')
+            contact=self.contacts.read(name)
+            email=validate_email(contact.get('email'));birth=birth_six(contact.get('birth'))
+            for employee in result['employees']:
+                if employee['name']==name:continue
+                other=self.contacts.read(employee['name']).get('email')
+                if other and other.strip().casefold()==email.casefold():
+                    raise ValueError('같은 이메일 주소가 여러 직원에게 등록되어 있습니다. 수신자를 확인하세요.')
+            sender=self.gmail.read()['sender']
+            with tempfile.TemporaryDirectory(prefix='pief-test-payslip-') as folder:
+                pdf=Path(folder)/'payslip.pdf'
+                make_payslip(result,matches[0],paydate,birth,pdf)
+                confirmed=messagebox.askyesno('테스트 발송 확인',
+                    f"실제 급여명세서를 선택한 직원 한 명에게 보냅니다.\n\n급여월: {result['period']}\n직원: {name}\n받는 주소: {email}\n보내는 주소: {sender}\n\n테스트 메일을 발송하시겠습니까?",
+                    parent=self)
+                if not confirmed:return
+                self.status.set('선택 직원에게 테스트 명세서를 보내고 있습니다…');self.update_idletasks()
+                send_one(self.gmail,result['period'],name,email,birth,pdf,test=True)
+            self.status.set('테스트 명세서를 메일 서버에 전달했습니다.')
+            messagebox.showinfo('테스트 발송 완료','선택 직원의 테스트 명세서를 메일 서버에 전달했습니다.\n발송 이력에서 확인할 수 있으며 정식 발송 기록에는 포함되지 않습니다.',parent=self)
+        except Exception as e:
+            self.diagnostics.record('delivery',e)
+            self.status.set('테스트 발송을 완료하지 못했습니다. 발송 여부를 확인하세요.')
+            messagebox.showerror('테스트 발송 확인',f'{e}\n\n오류가 발생한 경우 재시도 전에 Gmail 보낸편지함과 발송 이력을 확인하세요.',parent=self)
 
     def prepare_delivery(self):
         try:

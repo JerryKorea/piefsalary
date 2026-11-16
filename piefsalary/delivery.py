@@ -41,6 +41,12 @@ class GmailSettings:
         with self.store.db:
             self.store.db.execute('INSERT INTO delivery_log VALUES (?,?,?,?,?)',(period,name,secured,pdf_hash,now))
             self.store.db.execute('INSERT INTO delivery_history VALUES (?,?,?,?,?,?)',(period,name,secured,pdf_hash,'sent',now))
+    def record_test_sent(self,period,name,recipient,pdf_hash):
+        from datetime import datetime
+        secured='dpapi:'+base64.b64encode(self.protector.protect(recipient.encode('utf-8'))).decode('ascii')
+        now=datetime.now().isoformat(timespec='seconds')
+        with self.store.db:
+            self.store.db.execute('INSERT INTO delivery_history VALUES (?,?,?,?,?,?)',(period,name,secured,pdf_hash,'test_sent',now))
     def sent_list(self,period):
         rows=self.store.db.execute('SELECT name,recipient,pdf_hash,sent_at FROM delivery_log WHERE period=? ORDER BY name',(period,)).fetchall()
         out=[]
@@ -91,10 +97,10 @@ def make_payslip(result,employee,pay_date,birth,destination):
     return create_payslip_pdf(slip,destination,password,department=employee['department'],weekday=daily(False),holiday=daily(True),accepted=_duration(total),overtime_calculation=overtime,note=note)
 
 
-def send_one(settings,period,name,recipient,birth,pdf_path,*,smtp_factory=None):
+def send_one(settings,period,name,recipient,birth,pdf_path,*,smtp_factory=None,test=False):
     """단일 수신자에게만 전송. 실패 후 자동 재시도하지 않는다."""
     recipient=validate_email(recipient);password=birth_six(birth)
-    if settings.already_sent(period,name):raise ValueError('이 직원의 급여명세서는 이미 발송 기록이 있습니다.')
+    if not test and settings.already_sent(period,name):raise ValueError('이 직원의 급여명세서는 이미 발송 기록이 있습니다.')
     if not re.fullmatch(r'\d{4}-\d{2}',period):raise ValueError('급여월 형식을 확인하세요.')
     path=Path(pdf_path)
     with fitz.open(path) as pdf:
@@ -106,13 +112,14 @@ def send_one(settings,period,name,recipient,birth,pdf_path,*,smtp_factory=None):
     data=path.read_bytes();digest=hashlib.sha256(data).hexdigest()
     cfg=settings.read();sender=validate_email(cfg['sender'])
     message=EmailMessage();message['From']=sender;message['To']=recipient
-    message['Subject']=f'{period} 급여명세서'
-    message.set_content(f'{name}님, 안녕하세요.\n\n{period} 급여명세서를 첨부합니다.\n')
+    message['Subject']=f'{"[테스트] " if test else ""}{period} 급여명세서'
+    message.set_content(f'{name}님, 안녕하세요.\n\n{period} 급여명세서{" 테스트 발송입니다." if test else "를 첨부합니다."}\n')
     message.add_attachment(data,maintype='application',subtype='pdf',filename=f'급여명세서_{period}.pdf')
     factory=smtp_factory or smtplib.SMTP_SSL
     with factory('smtp.gmail.com',465,timeout=30,context=ssl.create_default_context()) as smtp:
         smtp.login(sender,cfg['password'])
         refused=smtp.send_message(message,from_addr=sender,to_addrs=[recipient])
         if refused:raise RuntimeError('메일 서버가 수신자를 거부했습니다.')
-    settings.record_sent(period,name,recipient,digest)
+    if test:settings.record_test_sent(period,name,recipient,digest)
+    else:settings.record_sent(period,name,recipient,digest)
     return digest

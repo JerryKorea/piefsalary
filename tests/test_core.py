@@ -481,6 +481,53 @@ class WorkbookExportTests(unittest.TestCase):
             self.assertFalse(p.exists())
 
 class DeliveryTests(unittest.TestCase):
+    def test_test_delivery_is_single_recipient_and_does_not_mark_official_sent(self):
+        from piefsalary.calculation import calculate_month
+        from piefsalary.delivery import GmailSettings,make_payslip,send_one
+        class MockSMTP:
+            sent=[]
+            def __init__(self,*args,**kwargs):pass
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def login(self,user,password):pass
+            def send_message(self,message,from_addr,to_addrs):
+                self.sent.append((message,from_addr,to_addrs));return {}
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=MonthCalculationTests()._store(tmp,stack);result=calculate_month(s,date(2026,11,20))
+            settings=GmailSettings(s,ContactsTests.FakeProtector());settings.save('sender@example.org','abcdefghijklmnop')
+            path=Path(tmp)/'slip.pdf';make_payslip(result,result['employees'][0],date(2026,11,20),'900101',path)
+            send_one(settings,'2026-11','가상직원','worker@example.org','900101',path,smtp_factory=MockSMTP,test=True)
+            message,sender,recipients=MockSMTP.sent[0]
+            self.assertEqual(recipients,['worker@example.org']);self.assertEqual(sender,'sender@example.org')
+            self.assertIn('[테스트]',message['Subject'])
+            self.assertEqual([row[2] for row in settings.history_list('2026-11')],['test_sent'])
+            self.assertFalse(settings.already_sent('2026-11','가상직원'))
+            send_one(settings,'2026-11','가상직원','worker@example.org','900101',path,smtp_factory=MockSMTP)
+            self.assertTrue(settings.already_sent('2026-11','가상직원'))
+            send_one(settings,'2026-11','가상직원','worker@example.org','900101',path,smtp_factory=MockSMTP,test=True)
+            self.assertTrue(settings.already_sent('2026-11','가상직원'))
+            self.assertEqual([row[2] for row in settings.history_list('2026-11')],['test_sent','sent','test_sent'])
+            with self.assertRaises(ValueError):send_one(settings,'2026-11','다른직원','worker@example.org','900101',path,smtp_factory=MockSMTP,test=True)
+            with self.assertRaises(ValueError):send_one(settings,'2026-11','가상직원','worker@example.org','900102',path,smtp_factory=MockSMTP,test=True)
+            self.assertEqual(len(MockSMTP.sent),3)
+
+    def test_failed_test_delivery_does_not_log_success(self):
+        from piefsalary.calculation import calculate_month
+        from piefsalary.delivery import GmailSettings,make_payslip,send_one
+        class RefusingSMTP:
+            def __init__(self,*args,**kwargs):pass
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def login(self,user,password):pass
+            def send_message(self,message,from_addr,to_addrs):return {'worker@example.org':(550,b'refused')}
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=MonthCalculationTests()._store(tmp,stack);result=calculate_month(s,date(2026,11,20))
+            settings=GmailSettings(s,ContactsTests.FakeProtector());settings.save('sender@example.org','abcdefghijklmnop')
+            path=Path(tmp)/'slip.pdf';make_payslip(result,result['employees'][0],date(2026,11,20),'900101',path)
+            with self.assertRaises(RuntimeError):send_one(settings,'2026-11','가상직원','worker@example.org','900101',path,smtp_factory=RefusingSMTP,test=True)
+            self.assertEqual(settings.history_list('2026-11'),[])
+            self.assertFalse(settings.already_sent('2026-11','가상직원'))
+
     def test_encrypted_pdf_single_recipient_and_duplicate_guard(self):
         from piefsalary.calculation import calculate_month
         from piefsalary.delivery import GmailSettings,make_payslip,send_one
