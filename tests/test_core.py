@@ -21,18 +21,21 @@ def rec(no, start, end, *, kind='휴일근무', name='테스트', raw=60, day=da
 
 
 class OvertimeTests(unittest.TestCase):
-    def test_weekday_additional_break_starts_after_initial_hour(self):
+    def test_weekday_meal_break_covers_first_four_hour_threshold(self):
         result=calculate_day([rec(1,'18:00','22:00',kind='연장근무',day=date(2026,10,12))])
         self.assertEqual(result['break_intervals'],[(1080,1140)])
         self.assertEqual(result['break'],60)
         self.assertEqual(result['buckets'],{150:180})
         result=calculate_day([rec(1,'18:00','23:00',kind='연장근무',day=date(2026,10,12))])
-        self.assertEqual(result['break_intervals'],[(1080,1140),(1350,1380)])
-        self.assertEqual(result['break'],90)
-        self.assertEqual(result['buckets'],{150:180,200:30})
+        self.assertEqual(result['break_intervals'],[(1080,1140)])
+        self.assertEqual(result['break'],60)
+        self.assertEqual(result['buckets'],{150:180,200:60})
+        for end, accepted in [('22:59',239),('23:01',241)]:
+            result=calculate_day([rec(1,'18:00',end,kind='연장근무',day=date(2026,10,12))])
+            self.assertEqual((result['break'],sum(result['buckets'].values())),(60,accepted))
         result=calculate_day([rec(1,'09:00','18:00',kind='연장근무',day=date(2026,10,12))])
-        self.assertEqual(result['break_intervals'],[(540,600),(810,840),(1050,1080)])
-        self.assertEqual((result['break'],sum(result['buckets'].values())),(120,420))
+        self.assertEqual(result['break_intervals'],[(540,600),(1050,1080)])
+        self.assertEqual((result['break'],sum(result['buckets'].values())),(90,450))
 
     def test_exact_thresholds(self):
         for end,gross,deduct,paid in [('12:59',239,0,239),('13:00',240,30,210),('17:00',480,60,420)]:
@@ -47,16 +50,16 @@ class OvertimeTests(unittest.TestCase):
         rows=[rec(1,'18:00','22:00',kind='연장근무',day=date(2026,10,12)),rec(2,'22:00','23:54',kind='연장근무',day=date(2026,10,12))]
         result=calculate_day(rows)
         self.assertFalse(result['blocked'])
-        self.assertEqual(result['break_intervals'],[(18*60,19*60),(22*60+30,23*60)])
-        self.assertEqual(result['buckets'],{150:180,200:84})
-        self.assertEqual(calculate_day(rows,breaks=[(18*60,19*60),(22*60+30,23*60)])['buckets'],{150:180,200:84})
+        self.assertEqual(result['break_intervals'],[(18*60,19*60)])
+        self.assertEqual(result['buckets'],{150:180,200:114})
+        self.assertEqual(calculate_day(rows,breaks=[(18*60,19*60)])['buckets'],{150:180,200:114})
     def test_break_thresholds_apply_to_weekdays_and_holidays(self):
         for kind,day in [('연장근무',date(2026,10,12)),('휴일근무',date(2026,10,17))]:
             for end in ('09:30','10:00','12:59','13:00','13:59','14:00','17:00','18:00','21:00','22:00'):
                 result=calculate_day([rec(1,'09:00',end,kind=kind,day=day)])
                 gross=result['gross']
                 base=min(gross,60) if kind=='연장근무' else 0
-                deduction=base+((gross-base)//240)*30
+                deduction=base+max(0,(gross-base)//240-(kind=='연장근무'))*30
                 self.assertEqual(result['break'],deduction)
                 self.assertFalse(result['blocked'])
                 self.assertEqual(sum(result['buckets'].values()),result['gross']-deduction)
@@ -69,8 +72,8 @@ class OvertimeTests(unittest.TestCase):
         self.assertFalse(calculate_day(rows,breaks=[(12*60,12*60+30)])['blocked'])
     def test_break_overlaps_night_boundary(self):
         result=calculate_day([rec(1,'17:15','22:15',kind='연장근무',day=date(2026,10,12))])
-        self.assertEqual(result['break_intervals'],[(17*60+15,18*60+15),(21*60+45,22*60+15)])
-        self.assertEqual(result['buckets'],{150:210})
+        self.assertEqual(result['break_intervals'],[(17*60+15,18*60+15)])
+        self.assertEqual(result['buckets'],{150:225,200:15})
     def test_overlap_does_not_double_count(self):
         self.assertTrue(calculate_day([rec(1,'09:00','12:00'),rec(2,'11:00','13:00')])['blocked'])
     def test_missing_punch_and_exclusion(self):

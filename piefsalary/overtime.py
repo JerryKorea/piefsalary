@@ -80,7 +80,9 @@ class Record:
 
 def break_minutes(kind, gross):
     base = min(60, gross) if kind != '휴일근무' else 0
-    return base + ((gross - base) // 240) * 30
+    periods = (gross - base) // 240
+    # 평일 저녁 휴게가 첫 4시간 기준을 충족하므로 그 회차는 추가 공제하지 않는다.
+    return base + max(0, periods - (kind != '휴일근무')) * 30
 
 
 def calculate_day(records, *, holiday=None, breaks=None, include_zero=False, deduction_override=None, buckets_override=None):
@@ -150,6 +152,8 @@ def calculate_day(records, *, holiday=None, breaks=None, include_zero=False, ded
         base = min(60, gross) if not is_holiday else 0
         rest = eligible[:base]
         for n in range(1,(gross-base)//240+1):
+            if not is_holiday and n == 1:
+                continue
             rest.extend(eligible[base+n*240-30:base+n*240])
         for t in rest:
             if automatic_breaks and automatic_breaks[-1][1]==t:
