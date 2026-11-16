@@ -149,6 +149,16 @@ class InsuranceTests(unittest.TestCase):
         self.assertTrue(result['직원']['상태'])
 
 class AllowanceTests(unittest.TestCase):
+    def test_daily_estimate_and_monthly_rounding(self):
+        from decimal import Decimal
+        from piefsalary.payroll import overtime_actual_estimate
+        rate=Decimal('9')
+        self.assertEqual(overtime_actual_estimate(rate,{150:1,200:1}),30)
+        self.assertEqual(overtime_actual_estimate(rate,{150:1})*2,20)
+        self.assertEqual(overtime_actual_estimate(rate,{150:2}),20)
+        self.assertEqual(overtime_actual_estimate(rate,{150:1})*3,30)
+        self.assertEqual(overtime_actual_estimate(rate,{150:3}),40)
+        with self.assertRaises(ValueError):overtime_actual_estimate(rate,{150:-1})
     def test_separate_truncation_and_buckets(self):
         from piefsalary.payroll import overtime_allowance
         x=overtime_allowance(3135000,160000,175000,0,{150:180,200:114},600)

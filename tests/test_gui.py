@@ -63,6 +63,13 @@ class GuiTests(unittest.TestCase):
         visit(win)
         self.assertEqual(len(trees),1)
         self.assertEqual(list(trees[0].get_children()),['2026-10-12|가상직원',day])
+        self.assertEqual(trees[0].heading('amount','text'),'해당일 수당 추정')
+        from piefsalary.calculation import calculate_month
+        from piefsalary.payroll import overtime_actual_estimate
+        employee=calculate_month(s,date(2026,11,20))['employees'][0]
+        for workday,result in employee['days']:
+            expected=overtime_actual_estimate(employee['ordinary']['per_minute'],result['buckets'])
+            self.assertEqual(trees[0].set(workday+'|가상직원','amount'),f'{expected:,}원')
         win.destroy()
 
     def test_review_filter_shows_only_needing_attention(self):

@@ -24,6 +24,7 @@ from .backup import create_backup,restore_backup
 from .calendar_kr import override_from_config, holiday_name
 from .update import UpdateSettings, GithubUpdates, current_build, launch_installer
 from .diagnostics import Diagnostics
+from .payroll import overtime_actual_estimate
 
 LABELS={'payroll':'급여 기본값','overtime':'시간외근무','health':'건강·장기요양보험','pension':'국민연금','employment':'고용보험'}
 
@@ -908,9 +909,9 @@ class App(tk.Tk):
         ttk.Label(panel,textvariable=summary,wraplength=950,justify='left').pack(anchor='w',pady=(12,4))
         ttk.Label(panel,textvariable=note,style='Muted.TLabel',wraplength=950).pack(anchor='w',pady=(0,10))
         box=ttk.Frame(panel);box.pack(fill='both',expand=True)
-        columns=('day','start','end','clock_in','clock_out','gross','break','accepted','time','state')
+        columns=('day','amount','start','end','clock_in','clock_out','gross','break','accepted','time','state')
         tree=ttk.Treeview(box,columns=columns,show='headings',selectmode='browse')
-        for c,t,w in [('day','근무일',170),('start','신청 시작',120),('end','신청 종료',120),('clock_in','출근',120),('clock_out','퇴근',120),('gross','인정 전',80),('break','자동 공제',85),('accepted','인정시간',85),('time','가산율별 인정시간',190),('state','검토 상태',260)]:
+        for c,t,w in [('day','근무일',170),('amount','해당일 수당 추정',130),('start','신청 시작',120),('end','신청 종료',120),('clock_in','출근',120),('clock_out','퇴근',120),('gross','인정 전',80),('break','자동 공제',85),('accepted','인정시간',85),('time','가산율별 인정시간',190),('state','검토 상태',260)]:
             align='w' if c=='state' else 'center'
             tree.heading(c,text=t,anchor=align);tree.column(c,width=w,stretch=False,anchor=align)
         tree.tag_configure('holiday',foreground='#b42318')
@@ -921,10 +922,7 @@ class App(tk.Tk):
         reverse=[False]
         def populate():
             tree.delete(*tree.get_children())
-            for iid,(values,tags) in self.review_rows.items():
-                if iid.split('|',1)[1]!=name:continue
-                row=(values[0],*values[2:]);tree.insert('', 'end',iid=iid,values=row,tags=tags)
-                widen_review_times(tree,row,1)
+            day_amounts={};excluded=name in EXCLUDED
             try:
                 try: paydate=date.fromisoformat(self.pay_date.get().strip())
                 except ValueError: paydate=date.fromisoformat(self.store.period+'-01')
@@ -932,14 +930,25 @@ class App(tk.Tk):
                 matches=[e for e in result['employees'] if e['name']==name]
                 if len(matches)!=1:raise ValueError('급여 기본값에서 직원을 유일하게 찾을 수 없습니다.')
                 e=matches[0];value=e['ordinary'];minutes=sum(e['buckets'].values())
-                rate=f"{value['per_minute']:,.2f}원" if 'per_minute' in value else '수당 제외'
-                summary.set(f"분당 통상임금 {rate}   ·   실적 인정 {minutes:,}분   ·   정액 {e['fixed_minutes']:,}분\n정액분 {value['fixed']:,}원   +   실적분 {value['actual']:,}원   =   총 시간외수당 {e['earnings']['시간외근무수당']:,}원")
+                invalid_rate=any(any(field in issue for field in ('기본급','정액급식비','통상급식비','직급보조비','특정업무수행경비')) for issue in e['issues'])
+                rate=f"{value['per_minute']:,.2f}원" if 'per_minute' in value and not invalid_rate else ('수당 제외' if excluded else '확인 필요')
+                if 'per_minute' in value and not invalid_rate:
+                    day_amounts={day:overtime_actual_estimate(value['per_minute'],details['buckets']) for day,details in e['days']}
+                label='월 시간외수당 (미확정)' if result['issues'] or e['issues'] else '월 시간외수당'
+                summary.set(f"분당 통상임금 {rate}   ·   실적 인정 {minutes:,}분   ·   정액 {e['fixed_minutes']:,}분\n정액분 {value['fixed']:,}원   +   실적분 {value['actual']:,}원   =   {label} {e['earnings']['시간외근무수당']:,}원")
                 issues=result['issues']+e['issues']
-                if issues:note.set('산출 차단 · 확인 필요: '+' / '.join(issues))
-                elif e['attention']:note.set(f"주의 {len(e['attention'])}건 · 급여대장에 표시됩니다. 명세서 발송 전 확인하세요.")
-                else:note.set('가산율별 실적에 정액분을 합산한 금액입니다. 미확정 급여는 지급 전 확인하세요.')
+                explanation='일별 추정액은 정액분을 제외하고 일별로 절사합니다. 월 실적분은 합산 후 절사하므로 차이가 날 수 있으며, 직접 수정한 월 수당은 일별 추정액에 반영되지 않습니다.'
+                if issues:note.set('산출 차단 · 확인 필요: '+' / '.join(issues)+'\n'+explanation)
+                elif e['attention']:note.set(f"주의 {len(e['attention'])}건 · 급여대장에 표시됩니다.\n"+explanation)
+                else:note.set(explanation)
             except (ValueError,KeyError,TypeError) as exc:
                 summary.set('수당 계산을 표시할 수 없습니다.');note.set(str(exc))
+            for iid,(values,tags) in self.review_rows.items():
+                day,employee=iid.split('|',1)
+                if employee!=name:continue
+                amount='수당 제외' if excluded else (f'{day_amounts[day]:,}원' if day in day_amounts else '미확정')
+                row=(values[0],amount,*values[2:]);tree.insert('', 'end',iid=iid,values=row,tags=tags)
+                widen_review_times(tree,row,2)
         def sort_days():
             reverse[0]=not reverse[0]
             for index,iid in enumerate(sorted(tree.get_children(),reverse=reverse[0])):tree.move(iid,'',index)
@@ -986,7 +995,7 @@ class App(tk.Tk):
         ttk.Checkbutton(p,text='원본 인정 0분 기록도 계산에 포함',variable=include_zero).pack(anchor='w')
         ttk.Checkbutton(p,text='이 날짜의 경고와 기록을 확인했습니다',variable=reviewed).pack(anchor='w')
         ttk.Label(p,text='휴게 자동 공제와 예외 수정',style='Heading.TLabel').pack(anchor='w',pady=(18,4))
-        ttk.Label(p,text='평일은 첫 1시간 이후, 휴일은 시작부터 인정 대상 4시간마다 30분을 자동 공제합니다. 아래는 예외를 직접 수정할 때만 입력하세요.',style='Muted.TLabel',wraplength=700).pack(anchor='w')
+        ttk.Label(p,text='평일은 처음 1시간을 공제하며 첫 추가 30분은 공제하지 않습니다. 휴일은 인정 대상 4시간마다 30분을 공제합니다. 아래는 예외를 직접 수정할 때만 입력하세요.',style='Muted.TLabel',wraplength=700).pack(anchor='w')
         if not cfg.get('breaks'):
             preview=calculate_day(records,holiday=override_from_config(cfg),include_zero=cfg.get('include_zero',False),deduction_override=cfg.get('deduction_override'),buckets_override=cfg.get('buckets_override'))
             def display_minute(value):

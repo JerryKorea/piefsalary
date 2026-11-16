@@ -15,17 +15,23 @@ def won_down_10(value):
     return int((value / Decimal(10)).to_integral_value(rounding=ROUND_DOWN) * 10)
 
 
-def overtime_allowance(base, meal, position, duty, buckets, fixed_minutes=600, fixed_override=None):
-    """가산율별 월 합계와 정액분을 각각 합산 후 10원 단위 절사한다."""
-    ordinary=sum((decimal_amount(v) for v in (base,meal,position,duty)),Decimal(0))
-    per_minute=ordinary / Decimal(209) / Decimal(60)
+def overtime_actual_estimate(per_minute, buckets):
+    """인정시간별 실적 수당. 일별 호출 결과의 합은 월별 절사액과 다를 수 있다."""
+    rate=decimal_amount(per_minute)
     total=Decimal(0)
     for percentage,minutes in buckets.items():
         if percentage not in (100,150,200,250) or not isinstance(minutes,int) or isinstance(minutes,bool) or minutes<0:
             raise ValueError('가산율 또는 인정시간을 확인하세요.')
-        total+=per_minute * minutes * Decimal(percentage) / 100
+        total+=rate * minutes * Decimal(percentage) / 100
+    return won_down_10(total)
+
+
+def overtime_allowance(base, meal, position, duty, buckets, fixed_minutes=600, fixed_override=None):
+    """가산율별 월 합계와 정액분을 각각 합산 후 10원 단위 절사한다."""
+    ordinary=sum((decimal_amount(v) for v in (base,meal,position,duty)),Decimal(0))
+    per_minute=ordinary / Decimal(209) / Decimal(60)
+    actual=overtime_actual_estimate(per_minute,buckets)
     if not isinstance(fixed_minutes,int) or isinstance(fixed_minutes,bool) or fixed_minutes<0:
         raise ValueError('정액시간외는 0 이상의 정수 분이어야 합니다.')
-    actual=won_down_10(total)
     fixed=won_down_10(per_minute * fixed_minutes * Decimal('1.5')) if fixed_override is None else int(decimal_amount(fixed_override))
     return {'ordinary_wage':ordinary, 'per_minute':per_minute, 'actual':actual, 'fixed':fixed, 'total':actual+fixed}
