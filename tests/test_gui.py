@@ -30,6 +30,28 @@ class GuiTests(unittest.TestCase):
     def tearDown(self):
         self.app.destroy();self.app.store.db.close();self.env.stop();self.tmp.cleanup()
 
+    def test_mail_template_editor_saves_without_invalidating_payroll(self):
+        from piefsalary.delivery import GmailSettings
+        class Protector:
+            def protect(self,value):return b'test:'+value[::-1]
+            def unprotect(self,value):return value[5:][::-1]
+        self.app.gmail=GmailSettings(self.app.store,Protector())
+        win=self.app.edit_mail_template();self.app.update();widgets=[]
+        def visit(widget):
+            widgets.append(widget)
+            for child in widget.winfo_children():visit(child)
+        visit(win)
+        subject=next(w for w in widgets if w.winfo_class()=='TEntry')
+        body=next(w for w in widgets if w.winfo_class()=='Text')
+        subject.delete(0,'end');subject.insert(0,'{직원명} 급여 안내')
+        body.delete('1.0','end');body.insert('1.0','{급여월} 내역을 확인해 주세요.')
+        with patch('piefsalary.app.messagebox.showinfo') as preview:
+            next(w for w in widgets if w.winfo_class()=='TButton' and w.cget('text')=='미리보기').invoke()
+            self.assertIn('예시 직원',preview.call_args.args[1]);self.assertIn('2026-11',preview.call_args.args[1])
+        next(w for w in widgets if w.winfo_class()=='TButton' and w.cget('text')=='저장').invoke()
+        self.assertEqual(self.app.gmail.read_template(),{'subject':'{직원명} 급여 안내','body':'{급여월} 내역을 확인해 주세요.'})
+        self.assertTrue(self.app._ready_result()[0]['ready'])
+
     def test_bulk_confirm_selected_employee_preserves_overrides_and_skips_blocked(self):
         s=self.app.store;row=s.rows('overtime')[0][1];rows=[]
         for i,day in enumerate(('2026-10-12','2026-10-13','2026-10-14'),1):
@@ -181,8 +203,9 @@ class GuiTests(unittest.TestCase):
         with patch('piefsalary.app.send_one') as send, patch('piefsalary.app.messagebox.askyesno',return_value=False) as confirm, patch('piefsalary.app.messagebox.showerror') as error:
             self.app.send_test_payslip()
             confirm.assert_called_once();send.assert_not_called();error.assert_not_called()
-        def check_send(settings,period,name,email,birth,path,*,test):
+        def check_send(settings,period,name,email,birth,path,*,test,template):
             self.assertEqual((period,name,email,birth,test),('2026-11','가상직원','worker@example.org','900101',True))
+            self.assertEqual(template['subject'],'{급여월} 급여명세서')
             self.assertTrue(Path(path).exists())
         with patch('piefsalary.app.send_one',side_effect=check_send) as send, patch('piefsalary.app.messagebox.askyesno',return_value=True) as confirm, patch('piefsalary.app.messagebox.showinfo') as info, patch('piefsalary.app.messagebox.showerror') as error:
             self.app.send_test_payslip()

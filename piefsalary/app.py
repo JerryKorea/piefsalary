@@ -20,7 +20,7 @@ from .contact_template import create_contact_template
 from .calculation import calculate_month, component_totals, overtime_records, warning_level, PAY_FIELDS, INS_FIELDS
 from .transfers import allocate
 from .excel_export import export_payroll
-from .delivery import GmailSettings,make_payslip,send_one
+from .delivery import GmailSettings,make_payslip,send_one,render_mail_template,DEFAULT_MAIL_TEMPLATE
 from .backup import create_backup,restore_backup
 from .calendar_kr import override_from_config, holiday_name
 from .update import UpdateSettings, GithubUpdates, current_build, launch_installer
@@ -493,6 +493,7 @@ class App(tk.Tk):
         ttk.Button(choices,text='전체 직원 체크',command=lambda:check_all_rows(self.contact_tree,True)).pack(side='left')
         ttk.Button(choices,text='체크 해제',command=lambda:check_all_rows(self.contact_tree,False)).pack(side='left',padx=6)
         ttk.Label(choices,text='발송할 직원을 체크한 뒤 발송을 준비하세요.',style='Muted.TLabel').pack(side='left',padx=6)
+        ttk.Button(choices,text='메일 제목·본문 설정',command=self.edit_mail_template).pack(side='right')
         box=ttk.Frame(self.recipients)
         self.contact_tree=ttk.Treeview(box,columns=('name','email','birth','accounts'),show='headings')
         checkbox_tree(self.contact_tree)
@@ -554,6 +555,45 @@ class App(tk.Tk):
             except Exception as e:messagebox.showerror('Gmail 설정 확인',str(e),parent=win)
         ttk.Button(p,text='저장',command=save).grid(row=4,column=1,sticky='e',pady=(14,0))
 
+    def edit_mail_template(self, parent=None):
+        parent=parent or self
+        try:current=self.gmail.read_template()
+        except ValueError as e:
+            messagebox.showwarning('메일 문구 확인',str(e)+'\n기본 문구를 불러왔습니다. 수정 후 저장해 주세요.',parent=parent)
+            current=dict(DEFAULT_MAIL_TEMPLATE)
+        win=tk.Toplevel(parent);win.title('메일 제목·본문 설정');win.transient(parent);win.grab_set()
+        win.geometry(f'{min(700,win.winfo_screenwidth()-40)}x{min(540,win.winfo_screenheight()-100)}')
+        p=ttk.Frame(win,padding=18);p.pack(fill='both',expand=True)
+        ttk.Label(p,text='급여명세서 메일 문구',style='Heading.TLabel').pack(anchor='w')
+        ttk.Label(p,text='공통 문구를 저장합니다. {직원명}과 {급여월}은 각 직원의 값으로 자동 입력됩니다.',style='Muted.TLabel',wraplength=620).pack(anchor='w',pady=(5,12))
+        ttk.Label(p,text='제목').pack(anchor='w')
+        subject=tk.StringVar(value=current['subject']);ttk.Entry(p,textvariable=subject).pack(fill='x',pady=(3,10))
+        ttk.Label(p,text='본문').pack(anchor='w')
+        body=tk.Text(p,height=10,wrap='word');body.insert('1.0',current['body']);body.pack(fill='both',expand=True,pady=(3,8))
+        ttk.Label(p,text='테스트 발송에는 제목과 본문에 테스트 표시가 자동으로 추가됩니다.',style='Muted.TLabel',wraplength=620).pack(anchor='w')
+        def values():return {'subject':subject.get(),'body':body.get('1.0','end-1c')}
+        def close():
+            win.destroy()
+            if parent is not self and parent.winfo_exists():parent.grab_set()
+        def restore():
+            subject.set(DEFAULT_MAIL_TEMPLATE['subject']);body.delete('1.0','end');body.insert('1.0',DEFAULT_MAIL_TEMPLATE['body'])
+        def preview():
+            try:
+                title,text=render_mail_template(values(),self.store.period,'예시 직원')
+                messagebox.showinfo('메일 문구 미리보기',f'제목: {title}\n\n{text}',parent=win)
+            except Exception as e:messagebox.showerror('메일 문구 확인',str(e),parent=win)
+        def save():
+            try:
+                template=values();self.gmail.save_template(template['subject'],template['body']);close()
+            except Exception as e:messagebox.showerror('메일 문구 확인',str(e),parent=win)
+        buttons=ttk.Frame(p);buttons.pack(fill='x',pady=(12,0))
+        ttk.Button(buttons,text='기본 문구 불러오기',command=restore).pack(side='left')
+        ttk.Button(buttons,text='미리보기',command=preview).pack(side='left',padx=6)
+        ttk.Button(buttons,text='저장',command=save).pack(side='right')
+        ttk.Button(buttons,text='취소',command=close).pack(side='right',padx=6)
+        win.protocol('WM_DELETE_WINDOW',close)
+        return win
+
     def delivery_history(self):
         try:rows=self.gmail.history_list(self.store.period)
         except Exception as e:messagebox.showerror('발송 이력',str(e));return
@@ -608,16 +648,17 @@ class App(tk.Tk):
                 other=self.contacts.read(employee['name']).get('email')
                 if other and other.strip().casefold()==email.casefold():
                     raise ValueError('같은 이메일 주소가 여러 직원에게 등록되어 있습니다. 수신자를 확인하세요.')
-            sender=self.gmail.read()['sender']
+            sender=self.gmail.read()['sender'];template=self.gmail.read_template()
+            mail_subject,_=render_mail_template(template,result['period'],name,test=True)
             with tempfile.TemporaryDirectory(prefix='pief-test-payslip-') as folder:
                 pdf=Path(folder)/'payslip.pdf'
                 make_payslip(result,matches[0],paydate,birth,pdf)
                 confirmed=messagebox.askyesno('테스트 발송 확인',
-                    f"실제 급여명세서를 선택한 직원 한 명에게 보냅니다.\n\n급여월: {result['period']}\n직원: {name}\n받는 주소: {email}\n보내는 주소: {sender}\n\n테스트 메일을 발송하시겠습니까?",
+                    f"실제 급여명세서를 선택한 직원 한 명에게 보냅니다.\n\n급여월: {result['period']}\n직원: {name}\n받는 주소: {email}\n보내는 주소: {sender}\n메일 제목: {mail_subject}\n\n테스트 메일을 발송하시겠습니까?",
                     parent=self)
                 if not confirmed:return
                 self.status.set('선택 직원에게 테스트 명세서를 보내고 있습니다…');self.update_idletasks()
-                send_one(self.gmail,result['period'],name,email,birth,pdf,test=True)
+                send_one(self.gmail,result['period'],name,email,birth,pdf,test=True,template=template)
             self.status.set('테스트 명세서를 메일 서버에 전달했습니다.')
             messagebox.showinfo('테스트 발송 완료','선택 직원의 테스트 명세서를 메일 서버에 전달했습니다.\n발송 이력에서 확인할 수 있으며 정식 발송 기록에는 포함되지 않습니다.',parent=self)
         except Exception as e:
@@ -684,6 +725,7 @@ class App(tk.Tk):
         checkbox_tree(tree)
         check_button=ttk.Button(choices,text='전체 체크',command=lambda:check_all_rows(tree,True));check_button.pack(side='left')
         clear_button=ttk.Button(choices,text='체크 해제',command=lambda:check_all_rows(tree,False));clear_button.pack(side='left',padx=6)
+        mail_button=ttk.Button(choices,text='메일 제목·본문 설정',command=lambda:self.edit_mail_template(win));mail_button.pack(side='right')
         for col,title in [('name','성명'),('email','수신 이메일'),('net','차인지급액')]:tree.heading(col,text=title)
         for i,(e,email,birth,path) in enumerate(items):tree.insert('','end',iid=str(i),text='☑',values=(e['name'],email,f"{e['net']:,}원"))
         tree.pack(fill='both',expand=True)
@@ -711,13 +753,16 @@ class App(tk.Tk):
             try:
                 current,_=self._ready_result()
                 if current!=result:raise ValueError('급여 자료가 변경되었습니다. 다시 발송을 준비하세요.')
+                template=self.gmail.read_template()
+                for employee,_,_,_ in active:render_mail_template(template,result['period'],employee['name'])
+                subject,_=render_mail_template(template,result['period'],active[0][0]['name'])
             except ValueError as e:
                 messagebox.showerror('발송 대상 확인',str(e),parent=win);return
             lines='\n'.join(f"{e['name']} · {email}" for e,email,_,_ in active[:20])
             if len(active)>20:lines+=f'\n외 {len(active)-20}명'
             scope='표시된 전체 직원' if all_items else '체크한 직원'
-            if not messagebox.askyesno('명세서 발송 확인',f'{scope} {len(active)}명에게 실제 급여명세서를 발송합니다.\n\n{lines}\n\n발송하시겠습니까?',parent=win):return
-            state['sending']=True;send_button.configure(state='disabled');all_button.configure(state='disabled');preview_button.configure(state='disabled');check_button.configure(state='disabled');clear_button.configure(state='disabled');tree.state(['disabled'])
+            if not messagebox.askyesno('명세서 발송 확인',f'{scope} {len(active)}명에게 실제 급여명세서를 발송합니다.\n첫 직원의 메일 제목: {subject}\n\n{lines}\n\n발송하시겠습니까?',parent=win):return
+            state['sending']=True;send_button.configure(state='disabled');all_button.configure(state='disabled');preview_button.configure(state='disabled');check_button.configure(state='disabled');clear_button.configure(state='disabled');mail_button.configure(state='disabled');tree.state(['disabled'])
             def step(i):
                 if state['cancelled']:
                     messagebox.showinfo('발송 중단',f'{state["done"]}명 발송 후 중단했습니다.',parent=win);close();return
@@ -726,7 +771,7 @@ class App(tk.Tk):
                 try:
                     employee,email,birth,path=active[i]
                     win.title(f'급여명세서 발송 중 {i+1} / {len(active)}');win.update_idletasks()
-                    send_one(self.gmail,result['period'],employee['name'],email,birth,path);state['done']+=1
+                    send_one(self.gmail,result['period'],employee['name'],email,birth,path,template=template);state['done']+=1
                     win.after(1,lambda:step(i+1))
                 except Exception as e:
                     self.diagnostics.record('delivery',e);messagebox.showerror('발송 중단',f'{state["done"]}명 발송 후 중단했습니다. 자동 재시도하지 않습니다.\n메일 서버의 실제 발송 내역을 확인하세요.\n{e}',parent=win);close()

@@ -490,6 +490,35 @@ class WorkbookExportTests(unittest.TestCase):
             self.assertFalse(p.exists())
 
 class DeliveryTests(unittest.TestCase):
+    def test_mail_template_customization_validation_and_snapshot(self):
+        from piefsalary.calculation import calculate_month
+        from piefsalary.delivery import GmailSettings,make_payslip,send_one,render_mail_template
+        class MockSMTP:
+            sent=[]
+            def __init__(self,*args,**kwargs):pass
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def login(self,user,password):pass
+            def send_message(self,message,from_addr,to_addrs):self.sent.append(message);return {}
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=MonthCalculationTests()._store(tmp,stack);result=calculate_month(s,date(2026,11,20))
+            settings=GmailSettings(s,ContactsTests.FakeProtector());settings.save('sender@example.org','abcdefghijklmnop')
+            settings.save_template('{급여월} 안내 · {직원명}','{직원명}님\n{급여월} 확인 부탁드립니다.')
+            snapshot=settings.read_template()
+            self.assertNotIn('확인 부탁드립니다'.encode(),s.db.execute("SELECT secret FROM protected_settings WHERE key='mail_template'").fetchone()[0])
+            self.assertEqual(render_mail_template(snapshot,'2026-11','직원A'),('2026-11 안내 · 직원A','직원A님\n2026-11 확인 부탁드립니다.'))
+            settings.save_template('변경된 제목','새 내용')
+            path=Path(tmp)/'slip.pdf';make_payslip(result,result['employees'][0],date(2026,11,20),'900101',path)
+            send_one(settings,'2026-11','가상직원','worker@example.org','900101',path,smtp_factory=MockSMTP,test=True,template=snapshot)
+            self.assertEqual(str(MockSMTP.sent[0]['Subject']),'[테스트] 2026-11 안내 · 가상직원')
+            self.assertIn('가상직원님\n2026-11 확인 부탁드립니다.',MockSMTP.sent[0].get_body().get_content())
+            self.assertIn('[테스트 발송]',MockSMTP.sent[0].get_body().get_content())
+            send_one(settings,'2026-11','가상직원','worker@example.org','900101',path,smtp_factory=MockSMTP)
+            self.assertEqual(str(MockSMTP.sent[1]['Subject']),'변경된 제목')
+            for subject,body in [('', '본문'),('제목\n다른 제목','본문'),('{직원명.__class__}','본문'),('제목','{알수없음}'),('제목','{직원명!r}'),('제목','{직원명')]:
+                with self.subTest(subject=subject,body=body),self.assertRaises(ValueError):settings.save_template(subject,body)
+            self.assertEqual(settings.read_template()['subject'],'변경된 제목')
+
     def test_test_delivery_is_single_recipient_and_does_not_mark_official_sent(self):
         from piefsalary.calculation import calculate_month
         from piefsalary.delivery import GmailSettings,make_payslip,send_one

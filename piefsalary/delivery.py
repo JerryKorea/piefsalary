@@ -9,10 +9,33 @@ import json
 import re
 import smtplib
 import ssl
+from string import Formatter
 import fitz
 from .contacts import WindowsProtector,validate_email,birth_six
 from .payslip import Payslip,OvertimeDetail
 from .payslip_pdf import create_payslip_pdf
+
+DEFAULT_MAIL_TEMPLATE={'subject':'{급여월} 급여명세서','body':'{직원명}님, 안녕하세요.\n\n{급여월} 급여명세서를 첨부합니다.\n'}
+
+def render_mail_template(template,period,name,*,test=False):
+    if not isinstance(template,dict):raise ValueError('메일 문구 설정을 확인하세요.')
+    rendered=[]
+    for label,key in (('제목','subject'),('본문','body')):
+        value=template.get(key)
+        if not isinstance(value,str) or not value.strip():raise ValueError(f'메일 {label}을 입력하세요.')
+        try:
+            for _,field,format_spec,conversion in Formatter().parse(value):
+                if field is not None and (field not in ('직원명','급여월') or format_spec or conversion):
+                    raise ValueError('자동 입력 항목은 {직원명}, {급여월}만 사용할 수 있습니다.')
+            text=value.format_map({'직원명':name,'급여월':period})
+        except (KeyError,IndexError,ValueError) as e:
+            raise ValueError(f'메일 {label}의 자동 입력 항목을 확인하세요. {{직원명}}, {{급여월}}만 사용할 수 있습니다.') from e
+        if key=='subject' and any(ord(c)<32 or ord(c)==127 for c in text):
+            raise ValueError('메일 제목에는 줄바꿈이나 제어 문자를 넣을 수 없습니다.')
+        rendered.append(text)
+    subject,body=rendered
+    if test:subject='[테스트] '+subject;body='[테스트 발송]\n\n'+body
+    return subject,body
 
 
 class GmailSettings:
@@ -32,6 +55,20 @@ class GmailSettings:
         row=self.store.db.execute('SELECT secret FROM protected_settings WHERE key=?',('gmail',)).fetchone()
         if not row:raise ValueError('Gmail 발송 계정을 등록하세요.')
         return json.loads(self.protector.unprotect(row[0]).decode())
+    def read_template(self):
+        row=self.store.db.execute('SELECT secret FROM protected_settings WHERE key=?',('mail_template',)).fetchone()
+        if not row:return dict(DEFAULT_MAIL_TEMPLATE)
+        try:
+            value=json.loads(self.protector.unprotect(row[0]).decode('utf-8'))
+            render_mail_template(value,'2026-11','직원')
+            return value
+        except Exception as e:
+            raise ValueError('저장된 메일 문구를 읽을 수 없습니다. 메일 문구를 다시 설정하세요.') from e
+    def save_template(self,subject,body):
+        template={'subject':subject,'body':body}
+        render_mail_template(template,'2026-11','직원')
+        protected=self.protector.protect(json.dumps(template,ensure_ascii=False).encode('utf-8'))
+        with self.store.db:self.store.db.execute('INSERT OR REPLACE INTO protected_settings VALUES (?,?)',('mail_template',protected))
     def already_sent(self,period,name):
         return bool(self.store.db.execute('SELECT 1 FROM delivery_log WHERE period=? AND name=?',(period,name)).fetchone())
     def record_sent(self,period,name,recipient,pdf_hash):
@@ -97,7 +134,7 @@ def make_payslip(result,employee,pay_date,birth,destination):
     return create_payslip_pdf(slip,destination,password,department=employee['department'],weekday=daily(False),holiday=daily(True),accepted=_duration(total),overtime_calculation=overtime,note=note)
 
 
-def send_one(settings,period,name,recipient,birth,pdf_path,*,smtp_factory=None,test=False):
+def send_one(settings,period,name,recipient,birth,pdf_path,*,smtp_factory=None,test=False,template=None):
     """단일 수신자에게만 전송. 실패 후 자동 재시도하지 않는다."""
     recipient=validate_email(recipient);password=birth_six(birth)
     if not test and settings.already_sent(period,name):raise ValueError('이 직원의 급여명세서는 이미 발송 기록이 있습니다.')
@@ -112,8 +149,9 @@ def send_one(settings,period,name,recipient,birth,pdf_path,*,smtp_factory=None,t
     data=path.read_bytes();digest=hashlib.sha256(data).hexdigest()
     cfg=settings.read();sender=validate_email(cfg['sender'])
     message=EmailMessage();message['From']=sender;message['To']=recipient
-    message['Subject']=f'{"[테스트] " if test else ""}{period} 급여명세서'
-    message.set_content(f'{name}님, 안녕하세요.\n\n{period} 급여명세서{" 테스트 발송입니다." if test else "를 첨부합니다."}\n')
+    subject,body=render_mail_template(settings.read_template() if template is None else template,period,name,test=test)
+    message['Subject']=subject
+    message.set_content(body)
     message.add_attachment(data,maintype='application',subtype='pdf',filename=f'급여명세서_{period}.pdf')
     factory=smtp_factory or smtplib.SMTP_SSL
     with factory('smtp.gmail.com',465,timeout=30,context=ssl.create_default_context()) as smtp:
