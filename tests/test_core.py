@@ -279,6 +279,15 @@ class MonthCalculationTests(unittest.TestCase):
         ot=[1,'가상직원','가상팀','4급','2026-10-12','연장근무','18:00','21:00','09:00','21:00','3시간','1시간','3시간','2시간','','']
         s.replace('overtime','synthetic.xlsx',[(2,ot)])
         return s
+    def test_batch_confirmation_preserves_each_days_other_settings(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            s=self._store(tmp,stack);s.set_pref('day:2026-10-12:가상직원',{'deduction_override':60,'include_zero':True})
+            calls=[];s.on_change=lambda:calls.append(True)
+            s.confirm_overtime_days([('2026-10-12','가상직원'),('2026-10-13','가상직원')])
+            self.assertEqual(s.get_pref('day:2026-10-12:가상직원'),{'deduction_override':60,'include_zero':True,'reviewed':True})
+            self.assertTrue(s.get_pref('day:2026-10-13:가상직원')['reviewed']);self.assertEqual(len(calls),1)
+            s.set_period('2026-12',carry_payroll=False)
+            self.assertEqual(s.get_pref('day:2026-10-12:가상직원',{}),{})
     def test_calculate_and_retain_existing_insurance(self):
         from piefsalary.calculation import calculate_month,component_totals
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:

@@ -41,6 +41,33 @@ ACCENT = '#14685b'
 def premium_label(rate):
     return f'+{rate-100}%'
 
+def checkbox_tree(tree):
+    """Treeview의 체크 상태는 행 선택과 분리하고 스페이스 키도 지원한다."""
+    tree.configure(show='tree headings')
+    tree.heading('#0',text='체크',anchor='center')
+    tree.column('#0',width=54,minwidth=54,stretch=False,anchor='center')
+    def toggle(event):
+        if tree.instate(['disabled']):return 'break'
+        if tree.identify_column(event.x)!='#0':return
+        row=tree.identify_row(event.y)
+        if row:
+            tree.selection_set(row);tree.focus(row)
+            tree.item(row,text='☐' if tree.item(row,'text')=='☑' else '☑')
+        return 'break'
+    def key_toggle(event):
+        if tree.instate(['disabled']):return 'break'
+        row=tree.focus()
+        if row:tree.item(row,text='☐' if tree.item(row,'text')=='☑' else '☑')
+        return 'break'
+    tree.bind('<Button-1>',toggle,add='+')
+    tree.bind('<space>',key_toggle,add='+')
+
+def checked_rows(tree):
+    return [row for row in tree.get_children() if tree.item(row,'text')=='☑']
+
+def check_all_rows(tree,checked):
+    for row in tree.get_children():tree.item(row,text='☑' if checked else '☐')
+
 def review_record_times(records):
     """신청이 여러 건이면 각 시각에 같은 신청 번호를 표시한다."""
     ordered=sorted(records,key=lambda record:(record.start,record.number))
@@ -328,7 +355,7 @@ class App(tk.Tk):
         ttk.Label(top,text='직원별 근무일 검토',style='Heading.TLabel').pack(side='left')
         ttk.Button(top,text='선택한 날짜 검토',command=self.edit_day).pack(side='right')
         ttk.Button(top,text='선택 직원 전체 검토',command=self.employee_review).pack(side='right',padx=(0,8))
-        ttk.Label(self.review,text='차단은 수정이 필요합니다. 주의·안내는 산출할 수 있으며, 주의사항은 급여대장에도 표시됩니다.',style='Muted.TLabel').pack(anchor='w',pady=(5,8))
+        ttk.Label(self.review,text='차단은 수정이 필요합니다. 주의·안내는 산출할 수 있습니다. 필터를 변경하면 체크가 초기화됩니다.',style='Muted.TLabel').pack(anchor='w',pady=(5,8))
         filters=ttk.Frame(self.review);filters.pack(fill='x',pady=(0,8))
         ttk.Label(filters,text='직원').pack(side='left')
         self.review_employee=tk.StringVar(value='전체 직원')
@@ -342,8 +369,15 @@ class App(tk.Tk):
         ttk.Label(filters,textvariable=self.review_count,style='Muted.TLabel').pack(side='left')
         self.review_employee_box.bind('<<ComboboxSelected>>',lambda e:self.refresh_review())
         self.review_filter_box.bind('<<ComboboxSelected>>',lambda e:self.refresh_review())
+        choices=ttk.Frame(self.review);choices.pack(fill='x',pady=(0,8))
+        ttk.Button(choices,text='표시 행 전체 체크',command=lambda:check_all_rows(self.tree,True)).pack(side='left')
+        ttk.Button(choices,text='체크 해제',command=lambda:check_all_rows(self.tree,False)).pack(side='left',padx=6)
+        ttk.Button(choices,text='체크 근무일 확인',command=self.confirm_checked_days).pack(side='left')
+        ttk.Button(choices,text='체크 직원 전체 확인',command=self.confirm_checked_employees).pack(side='left',padx=6)
+        ttk.Button(choices,text='표시 주의 일괄 확인',command=self.confirm_visible_days).pack(side='left')
         box=ttk.Frame(self.review);box.pack(fill='both',expand=True)
         self.tree=ttk.Treeview(box,columns=('day','name','start','end','clock_in','clock_out','gross','break','accepted','time','state'),show='headings',selectmode='browse')
+        checkbox_tree(self.tree)
         for c,t,w in [('day','근무일',170),('name','직원',100),('start','신청 시작',120),('end','신청 종료',120),('clock_in','출근',120),('clock_out','퇴근',120),('gross','인정 전',80),('break','자동 공제',85),('accepted','인정시간',85),('time','가산율별 인정시간',190),('state','검토 상태',260)]:
             align='w' if c=='state' else 'center'
             self.tree.heading(c,text=t,anchor=align);self.tree.column(c,width=w,stretch=False,anchor=align)
@@ -352,7 +386,7 @@ class App(tk.Tk):
         self.tree.configure(yscrollcommand=bar.set,xscrollcommand=horizontal.set)
         horizontal.pack(side='bottom',fill='x');bar.pack(side='right',fill='y');self.tree.pack(side='left',fill='both',expand=True)
         self.tree.tag_configure('holiday',foreground='#b42318')
-        self.tree.bind('<Double-1>',lambda e:self.edit_day())
+        self.tree.bind('<Double-1>',lambda e:self.edit_day() if self.tree.identify_column(e.x)!='#0' else 'break')
 
     def build_staff(self):
         ttk.Label(self.staff,text='직원별 기본 설정',style='Heading.TLabel').pack(anchor='w')
@@ -455,8 +489,13 @@ class App(tk.Tk):
         ttk.Label(heading,text='급여명세서 수신자',style='Heading.TLabel').pack(side='left')
         ttk.Button(heading,text='수신자 엑셀 양식 다운로드',command=self.save_contact_template).pack(side='right')
         ttk.Label(self.recipients,text='양식을 내려받아 성명과 이메일 또는 생년월일을 작성한 후 가져오세요. 생년월일은 화면에 표시하지 않습니다.',style='Muted.TLabel',wraplength=800).pack(anchor='w',pady=(5,12))
+        choices=ttk.Frame(self.recipients);choices.pack(fill='x',pady=(0,6))
+        ttk.Button(choices,text='전체 직원 체크',command=lambda:check_all_rows(self.contact_tree,True)).pack(side='left')
+        ttk.Button(choices,text='체크 해제',command=lambda:check_all_rows(self.contact_tree,False)).pack(side='left',padx=6)
+        ttk.Label(choices,text='발송할 직원을 체크한 뒤 발송을 준비하세요.',style='Muted.TLabel').pack(side='left',padx=6)
         box=ttk.Frame(self.recipients)
         self.contact_tree=ttk.Treeview(box,columns=('name','email','birth','accounts'),show='headings')
+        checkbox_tree(self.contact_tree)
         for c,t,w in [('name','성명',150),('email','이메일 주소',300),('birth','생년월일',140),('accounts','지급 계좌',140)]:
             self.contact_tree.heading(c,text=t);self.contact_tree.column(c,width=w,stretch=c=='email')
         bar=ttk.Scrollbar(box,orient='vertical',command=self.contact_tree.yview);self.contact_tree.configure(yscrollcommand=bar.set)
@@ -469,7 +508,8 @@ class App(tk.Tk):
         delivery=ttk.Frame(self.recipients)
         ttk.Button(delivery,text='Gmail 설정',command=self.edit_gmail).pack(side='left')
         ttk.Button(delivery,text='발송 이력',command=self.delivery_history).pack(side='left',padx=8)
-        ttk.Button(delivery,text='발송 준비',command=self.prepare_delivery).pack(side='right')
+        ttk.Button(delivery,text='체크 직원 발송 준비',command=self.prepare_delivery).pack(side='right')
+        ttk.Button(delivery,text='전체 직원 발송 준비',command=lambda:self.prepare_delivery(all_staff=True)).pack(side='right',padx=8)
         ttk.Button(delivery,text='선택 직원 PDF 저장',command=self.export_individual_pdf).pack(side='right',padx=8)
         ttk.Button(delivery,text='선택 직원 테스트 발송',command=self.send_test_payslip).pack(side='right')
         ttk.Label(self.recipients,text='발송 준비 후 수신자와 명세서를 검토하고 직접 발송합니다.',style='Muted.TLabel').pack(side='bottom',anchor='w',pady=(8,0))
@@ -585,8 +625,10 @@ class App(tk.Tk):
             self.status.set('테스트 발송을 완료하지 못했습니다. 발송 여부를 확인하세요.')
             messagebox.showerror('테스트 발송 확인',f'{e}\n\n오류가 발생한 경우 재시도 전에 Gmail 보낸편지함과 발송 이력을 확인하세요.',parent=self)
 
-    def prepare_delivery(self):
+    def prepare_delivery(self, *, all_staff=False):
         try:
+            chosen=None if all_staff else {self.contact_tree.item(i,'values')[0] for i in checked_rows(self.contact_tree)}
+            if chosen is not None and not chosen:raise ValueError('발송할 직원을 체크하세요.')
             result,paydate=self._ready_result();self.gmail.read()
             pending=[];problems=[];all_addresses=[]
             for employee in result['employees']:
@@ -595,6 +637,7 @@ class App(tk.Tk):
                 if contact.get('email'):
                     try:all_addresses.append(validate_email(contact['email']).casefold())
                     except ValueError:pass
+                if chosen is not None and name not in chosen:continue
                 if self.gmail.already_sent(result['period'],name):continue
                 try:
                     email=validate_email(contact.get('email'));birth=birth_six(contact.get('birth'))
@@ -603,7 +646,7 @@ class App(tk.Tk):
             if problems:raise ValueError('수신자 정보를 확인하세요.\n'+'\n'.join(problems[:12]))
             if not pending:raise ValueError('발송할 미발송 명세서가 없습니다.')
             addresses=Counter(all_addresses)
-            if any(n>1 for n in addresses.values()):raise ValueError('같은 이메일 주소가 여러 직원에게 등록되어 있습니다. 수신자를 확인하세요.')
+            if any(addresses[email.casefold()]>1 for _,email,_ in pending):raise ValueError('발송 대상과 같은 이메일 주소가 여러 직원에게 등록되어 있습니다. 수신자를 확인하세요.')
             temp=tempfile.TemporaryDirectory(prefix='pief-payslips-')
             self.generate_delivery_pdfs(result,paydate,pending,temp)
         except Exception as e:self.diagnostics.record('delivery',e);messagebox.showerror('발송 준비 확인',str(e))
@@ -628,7 +671,7 @@ class App(tk.Tk):
                 make_payslip(result,employee,paydate,birth,path);items.append((employee,email,birth,path))
                 win.after(1,lambda:step(i+1))
             except Exception as e:
-                self.diagnostics.record('delivery',e);temp.cleanup();win.destroy();messagebox.showerror('명세서 준비 실패',str(e))
+                self.diagnostics.record('delivery',e);temp.cleanup();win.destroy();messagebox.showerror('명세서 준비 실패',f'{employee["name"]}: {e}')
         win.after(1,lambda:step(0))
 
     def delivery_preview(self,result,items,temp):
@@ -636,9 +679,13 @@ class App(tk.Tk):
         p=ttk.Frame(win,padding=18);p.pack(fill='both',expand=True)
         ttk.Label(p,text=f'{result["period"]} 명세서 발송 대상 {len(items)}명',style='Heading.TLabel').pack(anchor='w')
         ttk.Label(p,text='직원과 수신 주소를 확인하세요. 이미 발송된 직원은 제외했습니다.',style='Muted.TLabel').pack(anchor='w',pady=(5,12))
+        choices=ttk.Frame(p);choices.pack(fill='x',pady=(0,6))
         tree=ttk.Treeview(p,columns=('name','email','net'),show='headings',selectmode='browse')
+        checkbox_tree(tree)
+        check_button=ttk.Button(choices,text='전체 체크',command=lambda:check_all_rows(tree,True));check_button.pack(side='left')
+        clear_button=ttk.Button(choices,text='체크 해제',command=lambda:check_all_rows(tree,False));clear_button.pack(side='left',padx=6)
         for col,title in [('name','성명'),('email','수신 이메일'),('net','차인지급액')]:tree.heading(col,text=title)
-        for i,(e,email,birth,path) in enumerate(items):tree.insert('','end',iid=str(i),values=(e['name'],email,f"{e['net']:,}원"))
+        for i,(e,email,birth,path) in enumerate(items):tree.insert('','end',iid=str(i),text='☑',values=(e['name'],email,f"{e['net']:,}원"))
         tree.pack(fill='both',expand=True)
         def close():temp.cleanup();win.destroy()
         def preview():
@@ -647,17 +694,38 @@ class App(tk.Tk):
             i=int(selected[0]);path=filedialog.asksaveasfilename(parent=win,title='명세서 저장',defaultextension='.pdf',initialfile=f'{result["period"]}_급여명세서.pdf',filetypes=[('PDF 문서','*.pdf')])
             if path:shutil.copyfile(items[i][3],path)
         state={'sending':False,'cancelled':False,'done':0}
-        def send():
+        def selected_items(all_items=False):
+            ids=tree.get_children() if all_items else checked_rows(tree)
+            return [items[int(i)] for i in ids]
+        def show_checked():
+            active=selected_items()
+            if not active:
+                messagebox.showinfo('체크 명단','체크한 직원이 없습니다.',parent=win);return
+            lines='\n'.join(f"{e['name']} · {email}" for e,email,_,_ in active)
+            messagebox.showinfo('체크 명단',f'체크된 직원 {len(active)}명\n\n{lines}',parent=win)
+        def send(all_items=False):
             if state['sending']:return
-            state['sending']=True;send_button.configure(state='disabled');preview_button.configure(state='disabled')
+            active=selected_items(all_items)
+            if not active:
+                messagebox.showinfo('발송 대상 확인','발송할 직원을 체크하세요.',parent=win);return
+            try:
+                current,_=self._ready_result()
+                if current!=result:raise ValueError('급여 자료가 변경되었습니다. 다시 발송을 준비하세요.')
+            except ValueError as e:
+                messagebox.showerror('발송 대상 확인',str(e),parent=win);return
+            lines='\n'.join(f"{e['name']} · {email}" for e,email,_,_ in active[:20])
+            if len(active)>20:lines+=f'\n외 {len(active)-20}명'
+            scope='표시된 전체 직원' if all_items else '체크한 직원'
+            if not messagebox.askyesno('명세서 발송 확인',f'{scope} {len(active)}명에게 실제 급여명세서를 발송합니다.\n\n{lines}\n\n발송하시겠습니까?',parent=win):return
+            state['sending']=True;send_button.configure(state='disabled');all_button.configure(state='disabled');preview_button.configure(state='disabled');check_button.configure(state='disabled');clear_button.configure(state='disabled');tree.state(['disabled'])
             def step(i):
                 if state['cancelled']:
                     messagebox.showinfo('발송 중단',f'{state["done"]}명 발송 후 중단했습니다.',parent=win);close();return
-                if i==len(items):
+                if i==len(active):
                     messagebox.showinfo('발송 완료',f'{state["done"]}명의 명세서를 메일 서버에 전달했습니다.',parent=win);close();return
                 try:
-                    employee,email,birth,path=items[i]
-                    win.title(f'급여명세서 발송 중 {i+1} / {len(items)}');win.update_idletasks()
+                    employee,email,birth,path=active[i]
+                    win.title(f'급여명세서 발송 중 {i+1} / {len(active)}');win.update_idletasks()
                     send_one(self.gmail,result['period'],employee['name'],email,birth,path);state['done']+=1
                     win.after(1,lambda:step(i+1))
                 except Exception as e:
@@ -668,8 +736,10 @@ class App(tk.Tk):
             else:close()
         buttons=ttk.Frame(p);buttons.pack(fill='x',pady=(12,0))
         preview_button=ttk.Button(buttons,text='선택 명세서 저장',command=preview);preview_button.pack(side='left')
+        ttk.Button(buttons,text='체크 명단 확인',command=show_checked).pack(side='left',padx=6)
         ttk.Button(buttons,text='취소',command=cancel).pack(side='right')
-        send_button=ttk.Button(buttons,text='표시된 수신자에게 발송',command=send);send_button.pack(side='right',padx=8)
+        all_button=ttk.Button(buttons,text='표시된 전체 전송',command=lambda:send(True));all_button.pack(side='right',padx=6)
+        send_button=ttk.Button(buttons,text='체크 직원 전송',command=send);send_button.pack(side='right')
         win.protocol('WM_DELETE_WINDOW',cancel)
 
     def build_summary(self):
@@ -880,9 +950,9 @@ class App(tk.Tk):
             try:
                 contact=self.contacts.read(name)
                 accounts=contact.get('accounts') or []
-                self.contact_tree.insert('','end',values=(name,contact.get('email') or '미등록','등록됨' if contact.get('birth') else '미등록',f'{len(accounts)}개' if accounts else '미등록'))
+                self.contact_tree.insert('','end',text='☐',values=(name,contact.get('email') or '미등록','등록됨' if contact.get('birth') else '미등록',f'{len(accounts)}개' if accounts else '미등록'))
             except Exception:
-                self.contact_tree.insert('','end',values=(name,'읽기 실패','읽기 실패','읽기 실패'))
+                self.contact_tree.insert('','end',text='☐',values=(name,'읽기 실패','읽기 실패','읽기 실패'))
 
     def edit_ratio(self):
         choice=self.staff_tree.selection()
@@ -956,7 +1026,7 @@ class App(tk.Tk):
                 info=[w for w in result['warnings'] if warning_level(w)=='안내']
                 category='차단' if result['blocked'] or unknown else ('주의' if caution else ('안내' if info else '정상'))
                 details=result['blocked'] or unknown or caution or info
-                state=category+(' · '+' / '.join(details) if details else '')
+                state=category+(' · 확인 완료' if caution and cfg.get('reviewed',False) and category=='주의' else '')+(' · '+' / '.join(details) if details else '')
                 if key[1] in EXCLUDED:category='안내';state='수당 지급 제외'
                 t=' · '.join(f'{premium_label(x)} {n}분' for x,n in sorted(result['buckets'].items())) or '—'
                 accepted='미확정' if result['blocked'] else f"{sum(result['buckets'].values())}분"
@@ -968,10 +1038,44 @@ class App(tk.Tk):
             if self.review_employee.get() not in ('전체 직원',key[1]):continue
             if self.review_filter.get() in ('차단','주의') and self.review_filter.get()!=category:continue
             if self.review_filter.get()=='안내·정상' and category not in ('안내','정상'):continue
-            self.tree.insert('', 'end',iid=iid,values=values,tags=tags)
+            self.tree.insert('', 'end',iid=iid,text='☐',values=values,tags=tags)
             widen_review_times(self.tree,values,2)
         self.review_count.set(f'전체 {len(self.groups)}건 · 차단 {blocked_count}건 · 주의 {attention_count}건 · 표시 {len(self.tree.get_children())}건')
         if self.parse_errors:self.status.set(f'시간외 자료 {len(self.parse_errors)}건을 읽지 못했습니다. 원본을 확인하세요. 첫 오류: {self.parse_errors[0]}')
+
+    def confirm_checked_days(self):
+        self._confirm_review_days(checked_rows(self.tree),'체크한 근무일')
+
+    def confirm_checked_employees(self):
+        selected=checked_rows(self.tree)
+        if not selected:
+            messagebox.showinfo('체크 확인','직원의 근무일을 체크해 주세요.',parent=self);return
+        names={row.split('|',1)[1] for row in selected}
+        rows=[iid for iid in self.review_rows if iid.split('|',1)[1] in names]
+        self._confirm_review_days(rows,'체크한 직원의 모든 근무일 (현재 화면에 없는 날짜 포함)')
+
+    def confirm_visible_days(self):
+        self._confirm_review_days(list(self.tree.get_children()),'현재 표시된 근무일')
+
+    def _confirm_review_days(self, rows, scope):
+        if not rows:
+            messagebox.showinfo('체크 확인','확인할 근무일이 없습니다.',parent=self);return
+        pending=[];blocked=0
+        for iid in rows:
+            status=self.review_rows[iid][0][-1]
+            if status.startswith('차단'):blocked+=1;continue
+            if not status.startswith('주의'):continue
+            day,name=iid.split('|',1)
+            if not self.store.get_pref(f'day:{day}:{name}',{}).get('reviewed',False):pending.append((day,name))
+        if not pending:
+            messagebox.showinfo('확인할 주의 없음',f'미확인 주의 근무일이 없습니다. 차단 {blocked}건은 별도 수정이 필요합니다.',parent=self);return
+        lines='\n'.join(f'{day} · {name}' for day,name in pending[:20])
+        if len(pending)>20:lines+=f'\n외 {len(pending)-20}건'
+        prompt=f'{scope} 중 미확인 주의 {len(pending)}건을 확인 처리합니다.\n차단 {blocked}건은 처리하지 않습니다.\n\n{lines}\n\n각 기록의 내용을 검토하셨습니까?'
+        if not messagebox.askyesno('시간외 일괄 확인',prompt,parent=self):return
+        self.store.confirm_overtime_days(pending)
+        self.refresh_review()
+        messagebox.showinfo('확인 완료',f'{len(pending)}건의 주의사항을 확인 처리했습니다. 급여 계산을 다시 실행해 주세요.',parent=self)
 
     def employee_review(self):
         selection=self.tree.selection()

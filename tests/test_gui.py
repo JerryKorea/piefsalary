@@ -29,6 +29,77 @@ class GuiTests(unittest.TestCase):
         self.app.geometry('900x620');self.app.refresh();self.app.pay_date.set('2026-11-20');self.app.refresh_calculation();self.app.update()
     def tearDown(self):
         self.app.destroy();self.app.store.db.close();self.env.stop();self.tmp.cleanup()
+
+    def test_bulk_confirm_selected_employee_preserves_overrides_and_skips_blocked(self):
+        s=self.app.store;row=s.rows('overtime')[0][1];rows=[]
+        for i,day in enumerate(('2026-10-12','2026-10-13','2026-10-14'),1):
+            record=list(row);record[0]=i;record[4]=day;record[8]=None
+            if i==3:record[9]='17:00'
+            rows.append((i,record))
+        s.replace('overtime','test.xlsx',rows)
+        s.set_pref('day:2026-10-12:가상직원',{'deduction_override':60})
+        self.app.refresh_review();self.app.update()
+        self.app.tree.item('2026-10-12|가상직원',text='☑')
+        with patch('piefsalary.app.messagebox.askyesno',return_value=False),patch('piefsalary.app.messagebox.showinfo'):
+            self.app.confirm_checked_employees()
+        self.assertFalse(s.get_pref('day:2026-10-12:가상직원')['reviewed'] if 'reviewed' in s.get_pref('day:2026-10-12:가상직원') else False)
+        with patch('piefsalary.app.messagebox.askyesno',return_value=True) as confirm,patch('piefsalary.app.messagebox.showinfo'):
+            self.app.confirm_checked_employees()
+        self.assertIn('차단 1건',confirm.call_args.args[1])
+        self.assertTrue(s.get_pref('day:2026-10-12:가상직원')['reviewed'])
+        self.assertEqual(s.get_pref('day:2026-10-12:가상직원')['deduction_override'],60)
+        self.assertTrue(s.get_pref('day:2026-10-13:가상직원')['reviewed'])
+        self.assertFalse(s.get_pref('day:2026-10-14:가상직원',{}).get('reviewed',False))
+        self.assertIn('확인 완료',self.app.tree.item('2026-10-12|가상직원','values')[-1])
+
+    def test_delivery_preview_sends_only_checked_after_confirmation(self):
+        result,_=self.app._ready_result();employee=result['employees'][0]
+        other=dict(employee);other['name']='다른직원'
+        items=[(employee,'a@example.org','900101',Path('a.pdf')),(other,'b@example.org','900101',Path('b.pdf'))]
+        class Temp:
+            cleaned=False
+            def cleanup(self):self.cleaned=True
+        temp=Temp();self.app.delivery_preview(result,items,temp);self.app.update()
+        win=self.app.winfo_children()[-1];widgets=[]
+        def visit(widget):
+            widgets.append(widget)
+            for child in widget.winfo_children():visit(child)
+        visit(win)
+        tree=next(w for w in widgets if w.winfo_class()=='Treeview')
+        tree.item('1',text='☐')
+        send=next(w for w in widgets if w.winfo_class()=='TButton' and w.cget('text')=='체크 직원 전송')
+        with patch('piefsalary.app.send_one') as deliver,patch('piefsalary.app.messagebox.askyesno',return_value=False):
+            send.invoke();self.app.update();deliver.assert_not_called()
+        with patch('piefsalary.app.send_one') as deliver,patch('piefsalary.app.messagebox.askyesno',return_value=True) as confirm,patch('piefsalary.app.messagebox.showinfo'):
+            send.invoke();self.app.update();self.app.update()
+            deliver.assert_called_once()
+            self.assertEqual(deliver.call_args.args[2:4],('가상직원','a@example.org'))
+            self.assertIn('1명',confirm.call_args.args[1]);self.assertNotIn('b@example.org',confirm.call_args.args[1])
+            self.assertTrue(temp.cleaned)
+
+    def test_prepare_checked_recipients_does_not_require_unchecked_contact(self):
+        from piefsalary.contacts import ContactBook
+        from piefsalary.delivery import GmailSettings
+        class Protector:
+            def protect(self,value):return b'test:'+value[::-1]
+            def unprotect(self,value):return value[5:][::-1]
+        s=self.app.store;row=s.rows('payroll')[0][1];other=list(row);other[2]='다른직원'
+        s.replace('payroll','synthetic.xlsx',[(5,row),(6,other)])
+        self.app.contacts=ContactBook(s,Protector());self.app.gmail=GmailSettings(s,Protector())
+        self.app.contacts.save('가상직원',email='a@example.org',birth='900101')
+        self.app.gmail.save('sender@example.org','abcdefghijklmnop')
+        self.app.refresh_contacts();self.app.refresh_calculation();self.app.update()
+        for iid in self.app.contact_tree.get_children():
+            if self.app.contact_tree.item(iid,'values')[0]=='가상직원':self.app.contact_tree.item(iid,text='☑')
+        with patch.object(self.app,'generate_delivery_pdfs') as generate,patch('piefsalary.app.messagebox.showerror') as error:
+            self.app.prepare_delivery()
+            error.assert_not_called();generate.assert_called_once()
+            pending=generate.call_args.args[2]
+            self.assertEqual([employee['name'] for employee,_,_ in pending],['가상직원'])
+            generate.call_args.args[3].cleanup()
+        with patch.object(self.app,'generate_delivery_pdfs') as generate,patch('piefsalary.app.messagebox.showerror') as error:
+            self.app.prepare_delivery(all_staff=True)
+            generate.assert_not_called();error.assert_called_once()
     def test_changed_inputs_invalidate_reviewed_result(self):
         self.assertTrue(self.app._ready_result()[0]['ready'])
         self.assertTrue(all(tree.get_children() for tree in self.app.component_trees))

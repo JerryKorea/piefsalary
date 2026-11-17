@@ -139,6 +139,17 @@ class Store:
                             (key, json.dumps(value, ensure_ascii=False)))
         self._changed()
 
+    def confirm_overtime_days(self, days):
+        """기존 날짜별 수정값을 보존하며 선택한 검토 확인을 한 트랜잭션에 저장한다."""
+        with self.db:
+            for day,name in days:
+                key=f'period:{self.period}:day:{day}:{name}'
+                row=self.db.execute('SELECT value FROM preferences WHERE key=?',(key,)).fetchone()
+                cfg=json.loads(row[0]) if row else {}
+                cfg['reviewed']=True
+                self.db.execute('INSERT OR REPLACE INTO preferences VALUES (?,?)',(key,json.dumps(cfg,ensure_ascii=False)))
+        if days:self._changed()
+
     def get_pref(self, key, default=None):
         if key.startswith(('day:','record:')):key=f'period:{self.period}:{key}'
         row = self.db.execute('SELECT value FROM preferences WHERE key=?', (key,)).fetchone()
