@@ -71,7 +71,10 @@ class GuiTests(unittest.TestCase):
         with patch('piefsalary.app.send_one') as deliver,patch('piefsalary.app.messagebox.askyesno',return_value=False):
             send.invoke();self.app.update();deliver.assert_not_called()
         with patch('piefsalary.app.send_one') as deliver,patch('piefsalary.app.messagebox.askyesno',return_value=True) as confirm,patch('piefsalary.app.messagebox.showinfo'):
-            send.invoke();self.app.update();self.app.update()
+            import time
+            send.invoke();deadline=time.monotonic()+3
+            while not temp.cleaned and time.monotonic()<deadline:
+                self.app.update();time.sleep(.01)
             deliver.assert_called_once()
             self.assertEqual(deliver.call_args.args[2:4],('가상직원','a@example.org'))
             self.assertIn('1명',confirm.call_args.args[1]);self.assertNotIn('b@example.org',confirm.call_args.args[1])
