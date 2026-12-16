@@ -1,2 +1,12 @@
-# piefsalary
-pief salary project
+# 급여 업무 도구
+
+급여 담당자가 Windows PC에서 월별 자료를 불러와 시간외수당, 보험과 세액을 검토하고 급여대장 Excel 및 개인별 암호화 명세서를 만드는 데스크톱 프로그램입니다.
+
+| 읽을 문서 | 내용 |
+| --- | --- |
+| [프로젝트 컨텍스트](docs/프로젝트_컨텍스트.md) | 목적, 업무 결정, 배포 기준 및 운영 이슈 |
+| [기능명세서](docs/기능명세서.md) | 화면, 입력과 출력, 계산과 검토 규칙 |
+| [개발명세서](docs/개발명세서.md) | 소스 구조, 저장과 보호, 테스트 및 빌드 |
+| [인수인계서](docs/인수인계서.md) | 작업 시작점, 문제 해결, 우선순위 및 배포 절차 |
+
+프로그램 소스는 [직원용 빌드 브랜치](https://github.com/JerryKorea/piefsalary/tree/codex/pief-windows-build-20261113)에 있습니다. 문서 작성 시 확인된 설치본은 [Windows 빌드 32](https://github.com/JerryKorea/piefsalary/actions/runs/44045425179)입니다. 운영에 필요한 실제 급여 자료와 기관별 정책은 각 PC에서 관리합니다.
